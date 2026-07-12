@@ -6406,6 +6406,7 @@ pub mod mesh;
 pub mod mesh_data;
 pub mod analytic_step;
 pub mod mesh_io;
+pub mod mesh_shade;
 pub mod mesh_smooth;
 pub mod model_data;
 pub mod ncollection;

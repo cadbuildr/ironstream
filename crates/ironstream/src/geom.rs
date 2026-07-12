@@ -180,6 +180,90 @@ impl Surface {
         }
     }
 
+    /// Closed-form unit normal at a world-space point lying on the surface.
+    ///
+    /// Returns `None` when the point is farther than `tol` from the surface
+    /// or the kind has no cheap closed form (revolution / extrusion /
+    /// B-spline). The normal is the surface's own outward orientation; a
+    /// caller shading a solid must sign-align it with the boundary side it is
+    /// on (e.g. a drilled hole samples a cylinder from the inside).
+    pub fn normal_at_point(&self, p: Pnt, tol: f64) -> Option<Pnt> {
+        match self {
+            Surface::Plane { placement } => {
+                let d = (p - placement.location).dot(placement.z_dir);
+                if d.abs() <= tol {
+                    Some(placement.z_dir)
+                } else {
+                    None
+                }
+            }
+            Surface::Cylinder { placement, radius } => {
+                let rel = p - placement.location;
+                let radial = rel - placement.z_dir * rel.dot(placement.z_dir);
+                let r = radial.norm();
+                if (r - radius).abs() <= tol && r > crate::gp::EPS {
+                    Some(radial * (1.0 / r))
+                } else {
+                    None
+                }
+            }
+            Surface::Cone {
+                placement,
+                radius,
+                half_angle,
+            } => {
+                let rel = p - placement.location;
+                let v = rel.dot(placement.z_dir);
+                let radial = rel - placement.z_dir * v;
+                let r = radial.norm();
+                let expected = radius + v * half_angle.tan();
+                // Perpendicular distance to the cone wall.
+                let dist = (r - expected).abs() * half_angle.cos();
+                if dist <= tol && r > crate::gp::EPS {
+                    let rad_dir = radial * (1.0 / r);
+                    Some(
+                        (rad_dir * half_angle.cos() - placement.z_dir * half_angle.sin())
+                            .normalized(),
+                    )
+                } else {
+                    None
+                }
+            }
+            Surface::Sphere { placement, radius } => {
+                let rel = p - placement.location;
+                let r = rel.norm();
+                if (r - radius).abs() <= tol && r > crate::gp::EPS {
+                    Some(rel * (1.0 / r))
+                } else {
+                    None
+                }
+            }
+            Surface::Torus {
+                placement,
+                major,
+                minor,
+            } => {
+                let rel = p - placement.location;
+                let z = rel.dot(placement.z_dir);
+                let radial = rel - placement.z_dir * z;
+                let r = radial.norm();
+                if r <= crate::gp::EPS {
+                    return None;
+                }
+                // Nearest point on the spine circle, then radiate outward.
+                let spine = placement.location + radial * (*major / r);
+                let n = p - spine;
+                let d = n.norm();
+                if (d - minor).abs() <= tol && d > crate::gp::EPS {
+                    Some(n * (1.0 / d))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Outward unit normal at `(u, v)` (closed-form for analytics).
     pub fn normal(&self, u: f64, v: f64) -> Pnt {
         match self {

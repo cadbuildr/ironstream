@@ -221,7 +221,8 @@
   <div class="kicker">// forged by ironstream</div>
   <h2>Every model here was computed by IronStream itself</h2>
   <p class="lead">Booleans from the BSP CSG engine, lathes, lofts, sweeps and sheet-metal flanges —
-  tessellated by the kernel and written out by its own binary-STL writer. Compiled from
+  tessellated by the kernel, shaded with its own crease-aware vertex normals and written out by
+  its own binary-glTF writer. Compiled from
   <a href="https://github.com/cadbuildr">CADbuildr foundation</a> designs via
   <a href="https://github.com/cadbuildr/castiron">castiron</a>. Drag to orbit, scroll to zoom.</p>
 
@@ -394,19 +395,19 @@ print(f"stl size     : {len(ist.write_binary_stl(part.mesh()))} bytes")</textare
 <script type="module">
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const MODELS = {
-  queen:   { file: "models/queen.stl",   label: "chess queen",   tris: 19200, caption: "Chess queen — an arc-and-line profile revolved with make_revol (lathe), crown cut by BSP CSG booleans." },
-  pawn:    { file: "models/pawn.stl",    label: "chess pawn",    tris: 15744, caption: "Chess pawn — a single lathe: the 2D profile is discretized and revolved 360° about the sketch axis." },
-  bishop:  { file: "models/bishop.stl",  label: "chess bishop",  tris: 18816, caption: "Chess bishop — lathe plus an angled boolean cut for the mitre slot." },
-  torus:   { file: "models/torus.stl",   label: "torus",         tris: 8192,  caption: "Torus — a circle profile revolved about an external axis. Exact volume via the divergence theorem." },
-  boolean: { file: "models/boolean.stl", label: "boolean union", tris: 1212,  caption: "Box ∪ two cylinders — the BSP-tree CSG engine (Naylor–Amanatides–Thibault '90) at work." },
-  loft:    { file: "models/loft.stl",    label: "loft",          tris: 384,   caption: "Loft — sections resampled by arc length and skinned into a closed solid." },
-  sweep:   { file: "models/sweep.stl",   label: "swept tube",    tris: 512,   caption: "Sweep — a profile carried along a 3D spline with rotation-minimizing frames." },
-  bracket: { file: "models/bracket.stl", label: "sheet metal",   tris: 23,    caption: "Sheet-metal L-bracket — base flange extrusion fused with an edge flange." },
-  star:    { file: "models/star.stl",    label: "star",          tris: 36,    caption: "Star — a custom closed polygon extruded with make_prism." },
+  queen:   { file: "models/queen.glb",   label: "chess queen",   tris: 19200, caption: "Chess queen — an arc-and-line profile revolved with make_revol (lathe), crown cut by BSP CSG booleans." },
+  pawn:    { file: "models/pawn.glb",    label: "chess pawn",    tris: 15744, caption: "Chess pawn — a single lathe: the 2D profile is discretized and revolved 360° about the sketch axis." },
+  bishop:  { file: "models/bishop.glb",  label: "chess bishop",  tris: 18816, caption: "Chess bishop — lathe plus an angled boolean cut for the mitre slot." },
+  torus:   { file: "models/torus.glb",   label: "torus",         tris: 8192,  caption: "Torus — a circle profile revolved about an external axis. Exact volume via the divergence theorem." },
+  boolean: { file: "models/boolean.glb", label: "boolean union", tris: 1212,  caption: "Box ∪ two cylinders — the BSP-tree CSG engine (Naylor–Amanatides–Thibault '90) at work." },
+  loft:    { file: "models/loft.glb",    label: "loft",          tris: 384,   caption: "Loft — sections resampled by arc length and skinned into a closed solid." },
+  sweep:   { file: "models/sweep.glb",   label: "swept tube",    tris: 512,   caption: "Sweep — a profile carried along a 3D spline with rotation-minimizing frames." },
+  bracket: { file: "models/bracket.glb", label: "sheet metal",   tris: 23,    caption: "Sheet-metal L-bracket — base flange extrusion fused with an edge flange." },
+  star:    { file: "models/star.glb",    label: "star",          tris: 36,    caption: "Star — a custom closed polygon extruded with make_prism." },
 };
 
 const canvas = document.getElementById("viewer");
@@ -433,7 +434,7 @@ const material = new THREE.MeshPhysicalMaterial({
 });
 const wireMaterial = new THREE.MeshBasicMaterial({ color: 0xff7a2f, wireframe: true, transparent: true, opacity: 0.65 });
 
-const loader = new STLLoader();
+const loader = new GLTFLoader();
 let current = null;
 let wireframe = false;
 const cache = {};
@@ -464,11 +465,13 @@ async function show(key) {
   document.querySelectorAll(".chip[data-key]").forEach(c => c.classList.toggle("active", c.dataset.key === key));
   const m = MODELS[key];
   document.getElementById("caption").textContent = m.caption;
-  document.getElementById("meta").innerHTML = `<b>${m.label}</b> · ${m.tris.toLocaleString()} triangles · binary STL by ironstream::mesh_io`;
+  document.getElementById("meta").innerHTML = `<b>${m.label}</b> · ${m.tris.toLocaleString()} triangles · binary glTF by ironstream::mesh_io`;
   if (!cache[key]) {
-    cache[key] = await loader.loadAsync(m.file);
-    cache[key].computeVertexNormals();
-    cache[key].rotateX(-Math.PI / 2); // STL z-up -> three y-up
+    const gltf = await loader.loadAsync(m.file);
+    // normals are baked by the kernel (crease-aware, exact on analytic faces)
+    const geometry = gltf.scene.getObjectByProperty("isMesh", true).geometry;
+    geometry.rotateX(-Math.PI / 2); // kernel z-up -> three y-up
+    cache[key] = geometry;
   }
   if (current) scene.remove(current);
   current = new THREE.Group();
