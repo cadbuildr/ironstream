@@ -190,6 +190,14 @@ pub struct Kernel {
     compiler: Compiler,
     last: Option<CompileResult>,
     sent: std::collections::HashSet<String>,
+    /// Mesh key of the last compile -> index of a part that has that mesh
+    /// (for `mesh_topology` on non-instanced keys).
+    mesh_parts: std::collections::HashMap<String, usize>,
+    /// Feature histories for `pick_feature`, per part, for one DAG (by hash).
+    picks: Option<(
+        u64,
+        std::collections::HashMap<String, Option<ironstream_dag::pick::FeatureHistory>>,
+    )>,
 }
 
 #[wasm_bindgen]
@@ -200,6 +208,8 @@ impl Kernel {
             compiler: Compiler::new(MeshParams::default()),
             last: None,
             sent: Default::default(),
+            mesh_parts: Default::default(),
+            picks: None,
         }
     }
 
@@ -237,7 +247,9 @@ impl Kernel {
         let meshes = Array::new();
         let instances = Array::new();
         let mut emitted: std::collections::HashSet<String> = Default::default();
-        for part in &result.parts {
+        self.mesh_parts.clear();
+        self.picks = None;
+        for (part_index, part) in result.parts.iter().enumerate() {
             let local = part
                 .instance
                 .as_ref()
@@ -250,6 +262,7 @@ impl Kernel {
                     identity.to_vec(),
                 ),
             };
+            self.mesh_parts.entry(key.clone()).or_insert(part_index);
             if emitted.insert(key.clone()) {
                 let o = Object::new();
                 set(&o, "key", &JsValue::from_str(&key))?;
@@ -346,6 +359,95 @@ impl Kernel {
             );
         }
         Ok(ironstream::mesh_io::write_binary_stl(&all))
+    }
+
+    /// Faces and edges of one mesh of the last compile (`key` as in
+    /// `compile().meshes[].key`), rebuilt from the mesh and its analytic
+    /// provenance (see `ironstream::face_topology`):
+    /// `{ faceIds: Uint32Array (one per triangle, in index order), faceCount,
+    ///    edgePoints: Float32Array (xyz of every edge polyline, back to back),
+    ///    edgeOffsets: Uint32Array (edge i is points [o[i], o[i+1])),
+    ///    edgeFaces: Uint32Array (the two faces of each edge; 0xffffffff = none) }`.
+    pub fn mesh_topology(&self, key: &str) -> Result<JsValue, JsValue> {
+        use js_sys::{Float32Array, Object, Reflect, Uint32Array};
+        let solid = match self.compiler.part_local(key) {
+            Some(s) => s,
+            None => {
+                let r = self
+                    .last
+                    .as_ref()
+                    .ok_or_else(|| js_err("nothing compiled yet"))?;
+                let i = *self
+                    .mesh_parts
+                    .get(key)
+                    .ok_or_else(|| js_err(format!("unknown mesh key {key}")))?;
+                &r.parts[i].solid
+            }
+        };
+        let topo = ironstream::face_topology::face_topology(solid);
+        let mut points: Vec<f32> = Vec::new();
+        let mut offsets: Vec<u32> = vec![0];
+        let mut faces: Vec<u32> = Vec::with_capacity(topo.edges.len() * 2);
+        for e in &topo.edges {
+            for p in &e.points {
+                points.extend([p.x as f32, p.y as f32, p.z as f32]);
+            }
+            offsets.push((points.len() / 3) as u32);
+            faces.extend(e.faces);
+        }
+        let out = Object::new();
+        let set = |k: &str, v: &JsValue| Reflect::set(&out, &JsValue::from_str(k), v).map(|_| ());
+        set("faceIds", &Uint32Array::from(&topo.tri_face[..]).into())?;
+        set("faceCount", &JsValue::from_f64(topo.face_count as f64))?;
+        set("edgePoints", &Float32Array::from(&points[..]).into())?;
+        set("edgeOffsets", &Uint32Array::from(&offsets[..]).into())?;
+        set("edgeFaces", &Uint32Array::from(&faces[..]).into())?;
+        Ok(out.into())
+    }
+
+    /// The operation of Part `part_node_id` whose surface holds the world
+    /// point (x, y, z): `{ nodeId, distance }`, or `null` when the point is
+    /// not on the part or the node is not a part. Same rule as the Replicad
+    /// adapter's `pickFeature` (see `ironstream_dag::pick`). The part's
+    /// per-operation bodies are built on its first pick and kept for the
+    /// same `dag_json` until the next compile.
+    pub fn pick_feature(
+        &mut self,
+        dag_json: &str,
+        part_node_id: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Result<JsValue, JsValue> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        dag_json.hash(&mut h);
+        let dag_hash = h.finish();
+        if self.picks.as_ref().map(|p| p.0) != Some(dag_hash) {
+            self.picks = Some((dag_hash, Default::default()));
+        }
+        let missing = !self.picks.as_ref().unwrap().1.contains_key(part_node_id);
+        if missing {
+            let input =
+                ironstream_dag::dag::CompilerInputDag::from_json(dag_json).map_err(js_err)?;
+            let history = self.compiler.feature_history(&input, part_node_id);
+            self.picks
+                .as_mut()
+                .unwrap()
+                .1
+                .insert(part_node_id.to_string(), history);
+        }
+        let history = self.picks.as_ref().unwrap().1.get(part_node_id).unwrap();
+        let Some(hit) = history
+            .as_ref()
+            .and_then(|h| h.pick(ironstream::gp::Pnt::new(x, y, z)))
+        else {
+            return Ok(JsValue::NULL);
+        };
+        let out = js_sys::Object::new();
+        js_sys::Reflect::set(&out, &"nodeId".into(), &JsValue::from_str(&hit.node_id))?;
+        js_sys::Reflect::set(&out, &"distance".into(), &JsValue::from_f64(hit.distance))?;
+        Ok(out.into())
     }
 
     /// Drop the caches (the next compile builds and sends everything).

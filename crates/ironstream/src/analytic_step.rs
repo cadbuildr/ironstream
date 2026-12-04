@@ -34,9 +34,9 @@ use std::collections::HashMap;
 /// vertices on triangle *chords*, which sag below the true surface by
 /// `r * (1 - cos(pi/segs))` — about 1.2e-3·r at 64 segments — so this must sit
 /// comfortably above that while staying far below feature scale.
-const REL_ON_SURF: f64 = 4e-3;
+pub(crate) const REL_ON_SURF: f64 = 4e-3;
 /// Absolute tolerance floor (model units).
-const ABS_TOL: f64 = 1e-7;
+pub(crate) const ABS_TOL: f64 = 1e-7;
 /// Plane clustering: quantum for the unit normal and the plane offset.
 const PLANE_QUANT: f64 = 1e-5;
 /// Line fit: max deviation of interior points from the end-to-end segment,
@@ -62,7 +62,7 @@ struct FaceGroup {
     tris: Vec<usize>,
 }
 
-fn surf_distance(s: &Surface, p: Pnt) -> Option<f64> {
+pub(crate) fn surf_distance(s: &Surface, p: Pnt) -> Option<f64> {
     match s {
         Surface::Cylinder { placement, radius } => {
             let rel = p - placement.location;
@@ -104,7 +104,7 @@ fn surf_distance(s: &Surface, p: Pnt) -> Option<f64> {
 }
 
 /// True for the analytic kinds the classifier can claim triangles onto.
-fn is_classifiable(s: &Surface) -> bool {
+pub(crate) fn is_classifiable(s: &Surface) -> bool {
     matches!(
         s,
         Surface::Cylinder { .. }
@@ -114,7 +114,7 @@ fn is_classifiable(s: &Surface) -> bool {
     )
 }
 
-fn surf_scale(s: &Surface) -> f64 {
+pub(crate) fn surf_scale(s: &Surface) -> f64 {
     match s {
         Surface::Cylinder { radius, .. } | Surface::Sphere { radius, .. } => *radius,
         Surface::Torus { minor, .. } => *minor,
@@ -126,7 +126,7 @@ fn surf_scale(s: &Surface) -> f64 {
 }
 
 /// Analytic outward normal of `s` at a point assumed on the surface.
-fn surf_normal(s: &Surface, p: Pnt) -> Option<Pnt> {
+pub(crate) fn surf_normal(s: &Surface, p: Pnt) -> Option<Pnt> {
     match s {
         Surface::Cylinder { placement, .. } => {
             let rel = p - placement.location;

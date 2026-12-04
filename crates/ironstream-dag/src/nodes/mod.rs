@@ -2912,7 +2912,7 @@ fn same_solid(a: &Solid, b: &Solid) -> bool {
 /// does): A op (B u C) equals the sequential form, the union of disjoint tools
 /// is a cheap concatenation, and the body is cut or fused once instead of
 /// being re-fragmented by every stud or hole.
-fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams) -> Solid {
+pub(crate) fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams) -> Solid {
     if ops.is_empty() {
         return body;
     }
