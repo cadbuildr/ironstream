@@ -22,6 +22,7 @@ mod geom_helpers;
 mod misc;
 pub mod sheet_metal;
 mod sm_loft;
+mod svg;
 mod text;
 use geom_helpers::*;
 
@@ -205,6 +206,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
             }
         }
         "Text" => text::op_text(state, id, node),
+        "SVGShape" => svg::op_svg_shape(state, id, node),
         "TextOnPath" => text::op_text_on_path(state, id, node),
         "IntersectionCurve" => curves::op_intersection_curve(state, id, node),
         "IsoparametricCurve" => curves::op_iso_curve(state, id, node),
