@@ -128,7 +128,7 @@ pub fn scale_of(mesh: &TriMesh) -> f64 {
         .max(1e-9)
 }
 
-fn rotate_about(v: Pnt, k: Pnt, ang: f64) -> Pnt {
+pub(crate) fn rotate_about(v: Pnt, k: Pnt, ang: f64) -> Pnt {
     let k = unit(k);
     let (c, s) = (ang.cos(), ang.sin());
     v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
@@ -593,7 +593,7 @@ pub enum BlendMode {
 
 /// Section (3D points in the plane through `e` perpendicular to the edge) of
 /// the material a blend removes.
-fn blend_section(
+pub(crate) fn blend_section(
     e: Pnt,
     t1: Pnt,
     t2: Pnt,

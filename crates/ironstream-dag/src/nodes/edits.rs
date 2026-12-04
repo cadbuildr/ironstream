@@ -201,6 +201,22 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
         None
     };
     let rule = rule_for(state, id, node, "edge_finder");
+    if mode == BlendMode::Fillet {
+        match super::solids_extra::radius_law(state, node, size, size_end) {
+            Some(Ok(law)) => {
+                emit(state, id, node, move |s| {
+                    let edges = features::select_edges(&features::find_edges(s), &rule);
+                    super::solids_extra::blend_law(s, &edges, &law)
+                });
+                return;
+            }
+            Some(Err(e)) => {
+                state.error(format!("Fillet#{id}: {e}"));
+                return;
+            }
+            None => {}
+        }
+    }
     emit(state, id, node, move |s| {
         let edges = features::select_edges(&features::find_edges(s), &rule);
         features::blend(s, &edges, size, size_end, mode, size2).0

@@ -22,6 +22,7 @@ mod geom_helpers;
 mod misc;
 pub mod sheet_metal;
 mod sm_loft;
+mod solids_extra;
 mod svg;
 mod text;
 use geom_helpers::*;
@@ -191,6 +192,9 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
             edits::op_face_edit(state, type_name, id, node)
         }
         "Split" => edits::op_split(state, id, node),
+        "Wedge" => solids_extra::op_wedge(state, id, node),
+        "Section" => solids_extra::op_section(state, id, node),
+        "FilletRadiusPoint" => solids_extra::radius_point(state, id, node),
         "FullRound" => edits::op_full_round(state, id, node),
         "Rip" => misc::op_rip(state, id, node),
         "Enclose" => misc::op_enclose(state, id, node),
