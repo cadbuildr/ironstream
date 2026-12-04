@@ -504,6 +504,9 @@ pub fn op_surface(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             let d = num(state, node, "distance").unwrap_or(0.0);
             let v = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized() * d;
             let top: Vec<Pnt> = c.iter().map(|p| *p + v).collect();
+            state
+                .sheet_grids
+                .insert(id.to_string(), vec![c.clone(), top.clone()]);
             features::sheet_from_rows(&[c, top], false)
         }
         "RevolvedSurface" => {

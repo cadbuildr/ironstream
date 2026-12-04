@@ -16,6 +16,7 @@ use ironstream::gp::Ax3;
 use ironstream::prelude::*;
 use std::f64::consts::PI;
 
+mod curves;
 mod edits;
 mod geom_helpers;
 pub mod sheet_metal;
@@ -193,6 +194,9 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 op_stitch(state, id, node)
             }
         }
+        "IntersectionCurve" => curves::op_intersection_curve(state, id, node),
+        "IsoparametricCurve" => curves::op_iso_curve(state, id, node),
+        "ProjectedEdges" => curves::op_projected_edges(state, id, node),
         "FillSurface" | "BoundarySurface" | "OffsetSurface" | "ExtendSurface" => {
             edits::op_surface_tool(state, type_name, id, node)
         }
@@ -1724,7 +1728,16 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
                 .collect()
         }
     };
-    let solid = loft_sections(&sections);
+    // a closed path (an intersection loop, ...) skins round without caps
+    let closed = helix.is_none()
+        && path.len() > 3
+        && (path[0] - path[path.len() - 1]).norm()
+            < 1e-6 * (path[1] - path[0]).norm().max(1e-9) * 1e3;
+    let solid = if closed {
+        crate::features::skin(&sections[..sections.len() - 1], true)
+    } else {
+        loft_sections(&sections)
+    };
     let shape = match helix {
         Some(h) if twist == 0.0 => OpShape::Helical(crate::thread::HelicalSweep {
             section: base.clone(),

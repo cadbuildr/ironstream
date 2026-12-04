@@ -186,6 +186,8 @@ pub struct State {
     pub type_of: HashMap<String, String>,
     /// finder / rule node id -> compiled rule (part-local points)
     pub rules: HashMap<String, crate::features::Rule>,
+    /// sheet id -> its parameter grid (rows of points, grid[v][u])
+    pub sheet_grids: HashMap<String, Vec<Vec<Pnt>>>,
 }
 
 impl State {
