@@ -1622,6 +1622,40 @@ fn pipe_shell(sections: &[Vec<Pnt>], path: &[Pnt]) -> Solid {
         cents.push(c);
         idx.push(ki as f64);
     }
+    // pair the sections' points as OCCT's compatible wires do (same turning
+    // sense, origins matched): start each section at the cyclic shift that
+    // best matches the one before, in spine-frame coordinates
+    for i in 1..k {
+        let cost = |cur: &[(f64, f64)], sh: usize| -> f64 {
+            (0..n)
+                .map(|j| {
+                    let (a, b) = (cur[(j + sh) % n], local[i - 1][j]);
+                    (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
+                })
+                .sum()
+        };
+        let mut best = (f64::INFINITY, 0usize, false);
+        for rev in [false, true] {
+            let cur: Vec<(f64, f64)> = if rev {
+                local[i].iter().rev().copied().collect()
+            } else {
+                local[i].clone()
+            };
+            for sh in 0..n {
+                let c = cost(&cur, sh);
+                if c < best.0 - 1e-9 {
+                    best = (c, sh, rev);
+                }
+            }
+        }
+        let (_, sh, rev) = best;
+        let cur: Vec<(f64, f64)> = if rev {
+            local[i].iter().rev().copied().collect()
+        } else {
+            local[i].clone()
+        };
+        local[i] = (0..n).map(|j| cur[(j + sh) % n]).collect();
+    }
     let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
     let weights = |s: f64| -> Vec<f64> {
         if k <= 4 {
