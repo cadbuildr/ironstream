@@ -271,7 +271,7 @@ fn profile_local_loop(state: &State, profile: &crate::state::Profile) -> Vec<P2>
 }
 
 /// The points of one curve, start to end.
-fn curve_points(state: &State, c: &Curve2) -> Vec<P2> {
+pub fn curve_points(state: &State, c: &Curve2) -> Vec<P2> {
     match c {
         Curve2::Line { p1, p2 } => [p1, p2]
             .iter()

@@ -21,6 +21,7 @@ mod edits;
 mod geom_helpers;
 mod misc;
 pub mod sheet_metal;
+mod text;
 use geom_helpers::*;
 
 /// Dispatch a single node to its handler. Unknown node types are recorded for
@@ -202,6 +203,8 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 op_stitch(state, id, node)
             }
         }
+        "Text" => text::op_text(state, id, node),
+        "TextOnPath" => text::op_text_on_path(state, id, node),
         "IntersectionCurve" => curves::op_intersection_curve(state, id, node),
         "IsoparametricCurve" => curves::op_iso_curve(state, id, node),
         "ProjectedEdges" => curves::op_projected_edges(state, id, node),
@@ -325,6 +328,10 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     if cond.starts_with("THROUGH_ALL") || thin > 0.0 {
         let mut loops: Vec<Vec<Pnt>> = Vec::new();
         for sid in &shape_ids {
+            if let Some(ml) = multi_loops_world(state, sid, &plane) {
+                loops.extend(ml);
+                continue;
+            }
             match resolve_shape_loop(state, sid, &plane) {
                 Some(l) if l.len() >= 3 => loops.push(l),
                 _ => state.error(format!("Extrusion#{id}: shape {sid} unresolved")),
@@ -431,6 +438,13 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     // shape[0] is the outer loop, the rest are holes (foundation / OCCT).
     let mut loops: Vec<Vec<Pnt>> = Vec::new();
     for sid in &shape_ids {
+        if let Some(ml) = multi_loops_world(state, sid, &plane) {
+            loops.extend(
+                ml.into_iter()
+                    .map(|l| l.iter().map(|p| *p + offset).collect()),
+            );
+            continue;
+        }
         match resolve_shape_loop(state, sid, &plane) {
             Some(loop_pts) if loop_pts.len() >= 3 => {
                 loops.push(loop_pts.iter().map(|p| *p + offset).collect());
@@ -504,6 +518,20 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
 
 /// Extrude planar loops by `vec`: a loop inside another is that loop's hole,
 /// loops side by side are separate regions (several circles of one sketch).
+/// A multi-loop shape (Text) in world space on `plane`.
+fn multi_loops_world(state: &State, sid: &str, plane: &Trsf) -> Option<Vec<Vec<Pnt>>> {
+    let ml = state.multi_loops.get(sid)?;
+    Some(
+        ml.iter()
+            .map(|l| {
+                l.iter()
+                    .map(|p| plane.apply_point(Pnt::new(p.x, p.y, 0.0)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 fn prism_regions(loops: &[Vec<Pnt>], normal: Pnt, vec: Pnt) -> Solid {
     let u = normal.any_perpendicular().normalized();
     let v = normal.cross(u);

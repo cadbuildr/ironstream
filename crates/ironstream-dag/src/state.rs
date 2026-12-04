@@ -188,6 +188,8 @@ pub struct State {
     pub rules: HashMap<String, crate::features::Rule>,
     /// sheet id -> its parameter grid (rows of points, grid[v][u])
     pub sheet_grids: HashMap<String, Vec<Vec<Pnt>>>,
+    /// shape id -> several sketch-local loops (Text glyphs, outers and holes)
+    pub multi_loops: HashMap<String, Vec<Vec<P2>>>,
 }
 
 impl State {
