@@ -19,6 +19,7 @@ use std::f64::consts::PI;
 mod curves;
 mod edits;
 mod geom_helpers;
+mod misc;
 pub mod sheet_metal;
 use geom_helpers::*;
 
@@ -188,6 +189,12 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         }
         "Split" => edits::op_split(state, id, node),
         "FullRound" => edits::op_full_round(state, id, node),
+        "Rip" => misc::op_rip(state, id, node),
+        "Enclose" => misc::op_enclose(state, id, node),
+        "Emboss" | "Wrap" => misc::op_emboss(state, type_name, id, node),
+        "VertexChamfer" => misc::op_vertex_chamfer(state, id, node),
+        "PartingLineDraft" => misc::op_parting_draft(state, id, node),
+        "ImportStep" => misc::op_import_step(state, id, node),
         "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
         t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
         "Stitch" => {

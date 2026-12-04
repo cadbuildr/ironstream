@@ -1738,3 +1738,129 @@ pub fn orient_consistent(m: &TriMesh) -> TriMesh {
     }
     m
 }
+
+/// Refine a 2D triangulation (counter-clockwise triangles over `verts`)
+/// until no edge spans more than `max_dx` in x: every longer edge is split at
+/// its midpoint, and each triangle is re-split by how many of its edges were
+/// (red-green), so the mesh stays conforming. Used to lay a flat
+/// triangulation onto a surface curved along x (a developed cylinder).
+pub fn refine_x(verts: &mut Vec<[f64; 2]>, tris: &mut Vec<[usize; 3]>, max_dx: f64) {
+    if !(max_dx > 0.0) {
+        return;
+    }
+    for _ in 0..40 {
+        let mut mid: HashMap<(usize, usize), usize> = HashMap::new();
+        for t in tris.iter() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if (verts[a][0] - verts[b][0]).abs() > max_dx {
+                    let key = (a.min(b), a.max(b));
+                    if !mid.contains_key(&key) {
+                        let (p, q) = (verts[a], verts[b]);
+                        verts.push([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])]);
+                        mid.insert(key, verts.len() - 1);
+                    }
+                }
+            }
+        }
+        if mid.is_empty() {
+            return;
+        }
+        let m = |a: usize, b: usize| mid.get(&(a.min(b), a.max(b))).copied();
+        let mut out = Vec::with_capacity(tris.len() * 2);
+        for t in tris.iter() {
+            let ms = [m(t[0], t[1]), m(t[1], t[2]), m(t[2], t[0])];
+            match ms.iter().filter(|x| x.is_some()).count() {
+                0 => out.push(*t),
+                3 => {
+                    let (a, b, c) = (t[0], t[1], t[2]);
+                    let (ab, bc, ca) = (ms[0].unwrap(), ms[1].unwrap(), ms[2].unwrap());
+                    out.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]);
+                }
+                1 => {
+                    // rotate so edge 0 (t0 -> t1) is the split one
+                    let k = ms.iter().position(|x| x.is_some()).unwrap();
+                    let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                    let x = ms[k].unwrap();
+                    out.extend([[a, x, c], [x, b, c]]);
+                }
+                _ => {
+                    // rotate so edge 2 (t2 -> t0) is the unsplit one
+                    let k = ms.iter().position(|x| x.is_none()).unwrap();
+                    let r = (k + 1) % 3;
+                    let (a, b, c) = (t[r], t[(r + 1) % 3], t[(r + 2) % 3]);
+                    let (x, y) = (ms[r].unwrap(), ms[(r + 1) % 3].unwrap());
+                    out.extend([[x, b, y], [a, x, y], [a, y, c]]);
+                }
+            }
+        }
+        *tris = out;
+    }
+}
+
+/// Lawson edge flips on a 2D triangulation (counter-clockwise triangles)
+/// toward the Delaunay one: boundary edges (one triangle) stay. An ear-clipped
+/// polygon has long fan diagonals; flipped, its triangles join near
+/// neighbours (a developed cylinder becomes one strip).
+pub fn delaunay_flip(verts: &[[f64; 2]], tris: &mut [[usize; 3]]) {
+    let orient = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let in_circle = |a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]| {
+        let (ax, ay) = (a[0] - d[0], a[1] - d[1]);
+        let (bx, by) = (b[0] - d[0], b[1] - d[1]);
+        let (cx, cy) = (c[0] - d[0], c[1] - d[1]);
+        let det = (ax * ax + ay * ay) * (bx * cy - cx * by)
+            - (bx * bx + by * by) * (ax * cy - cx * ay)
+            + (cx * cx + cy * cy) * (ax * by - bx * ay);
+        let s = [a, b, c]
+            .iter()
+            .map(|p| (p[0] - d[0]).hypot(p[1] - d[1]))
+            .fold(0.0, f64::max);
+        det > 1e-12 * s.powi(4)
+    };
+    for _ in 0..200 {
+        let mut owner: HashMap<(usize, usize), usize> = HashMap::new();
+        for (i, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                owner.insert((t[k], t[(k + 1) % 3]), i);
+            }
+        }
+        let mut changed = false;
+        let mut touched = vec![false; tris.len()];
+        for i in 0..tris.len() {
+            if touched[i] {
+                continue;
+            }
+            for k in 0..3 {
+                let t = tris[i];
+                let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                let Some(&j) = owner.get(&(b, a)) else {
+                    continue;
+                };
+                if j == i || touched[j] {
+                    continue;
+                }
+                let u = tris[j];
+                let d = u[0] + u[1] + u[2] - a - b;
+                if d == c || !in_circle(verts[a], verts[b], verts[c], verts[d]) {
+                    continue;
+                }
+                if orient(verts[a], verts[d], verts[c]) <= 0.0
+                    || orient(verts[d], verts[b], verts[c]) <= 0.0
+                {
+                    continue;
+                }
+                tris[i] = [a, d, c];
+                tris[j] = [d, b, c];
+                touched[i] = true;
+                touched[j] = true;
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
