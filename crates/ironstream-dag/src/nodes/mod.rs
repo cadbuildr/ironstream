@@ -187,6 +187,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
             edits::op_face_edit(state, type_name, id, node)
         }
         "Split" => edits::op_split(state, id, node),
+        "FullRound" => edits::op_full_round(state, id, node),
         "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
         t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
         "Stitch" => {

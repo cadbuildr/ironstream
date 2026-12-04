@@ -945,3 +945,90 @@ pub fn op_stitch_sheets(state: &mut State, id: &str, node: &DagNode) -> bool {
     );
     true
 }
+
+/// FullRound: the selected planar face becomes a half-round tangent to its
+/// two long sides (radius = half the face's width).
+pub fn op_full_round(state: &mut State, id: &str, node: &DagNode) {
+    let rule = rule_for(state, id, node, "face_finder");
+    emit(state, id, node, move |s| {
+        let faces = features::find_faces(s);
+        let mut out = s.clone();
+        for i in features::select_faces(&faces, &rule) {
+            let Some((n, d)) = faces[i].plane else {
+                continue;
+            };
+            out = full_round(&out, &faces[i], n, d);
+        }
+        out
+    })
+}
+
+fn full_round(s: &Solid, f: &features::MFace, n: Pnt, d: f64) -> Solid {
+    let mut pts: Vec<Pnt> = Vec::new();
+    for p in f.points() {
+        if !pts.iter().any(|q| (*q - *p).norm() < 1e-9) {
+            pts.push(*p);
+        }
+    }
+    let c = pts.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / pts.len() as f64);
+    // in-plane principal axis (2x2 covariance)
+    let e1 = {
+        let a = if n.x.abs() < 0.9 {
+            Pnt::new(1.0, 0.0, 0.0)
+        } else {
+            Pnt::new(0.0, 1.0, 0.0)
+        };
+        (a - n * a.dot(n)).normalized()
+    };
+    let e2 = n.cross(e1);
+    let (mut sxx, mut sxy, mut syy) = (0.0, 0.0, 0.0);
+    for p in &pts {
+        let (x, y) = ((*p - c).dot(e1), (*p - c).dot(e2));
+        sxx += x * x;
+        sxy += x * y;
+        syy += y * y;
+    }
+    let th = 0.5 * (2.0 * sxy).atan2(sxx - syy);
+    let l = e1 * th.cos() + e2 * th.sin();
+    let w = n.cross(l);
+    let ext = |v: Pnt| {
+        let xs: Vec<f64> = pts.iter().map(|p| p.dot(v)).collect();
+        (
+            xs.iter().cloned().fold(f64::INFINITY, f64::min),
+            xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        )
+    };
+    let ((l0, l1), (w0, w1)) = (ext(l), ext(w));
+    let r = (w1 - w0) / 2.0;
+    if r <= 1e-9 {
+        return s.clone();
+    }
+    let (lo, hi) = features::bound_of(s, 1.0 + r);
+    let eps = 1e-6 * (l1 - l0).max(r);
+    let slab = features::polytope(
+        &[
+            (n, d + eps.max(1e-3)),
+            (-n, -(d - r)),
+            (l, l1 + eps),
+            (-l, -(l0 - eps)),
+            (w, w1 + eps),
+            (-w, -(w0 - eps)),
+        ],
+        lo,
+        hi,
+    );
+    let axis0 = n * (d - r) + w * ((w0 + w1) / 2.0);
+    let seg = 64;
+    let ring = |t: f64| -> Vec<Pnt> {
+        (0..seg)
+            .map(|k| {
+                let a = k as f64 / seg as f64 * 2.0 * std::f64::consts::PI;
+                axis0 + l * t + w * (r * a.cos()) + n * (r * a.sin())
+            })
+            .collect()
+    };
+    let cyl = features::skin(&[ring(l0), ring(l1)], false);
+    let upper = features::polytope(&[(-n, -(d - r))], lo, hi);
+    let half = common(&cyl, &upper);
+    fuse(&cut(s, &slab), &half)
+}
