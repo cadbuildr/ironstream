@@ -124,6 +124,8 @@ pub struct SmBody {
     pub k_factor: f64,
     /// Set by Unfold: the folded body and each flange's flat placement.
     pub flat: Option<Box<Flat>>,
+    /// Set by SheetMetalLoftedBend: the developable ruling strip.
+    pub loft: Option<Vec<super::sm_loft::Ruling>>,
 }
 
 #[derive(Clone, Debug)]
@@ -248,6 +250,7 @@ pub fn process(state: &mut State, ty: &str, id: &str, node: &DagNode) {
         "SheetMetalFold" => fold(state, node),
         "SheetMetalFromSolid" => from_solid(state, id, node),
         "SheetMetalFormTool" => form_tool(state, id, node),
+        "SheetMetalLoftedBend" => lofted_bend(state, id, node),
         other => {
             // Not built yet: the upstream body.
             let up = ["body", "target", "previous", "shape"]
@@ -647,6 +650,7 @@ fn base_flange(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         radius: num(state, node, "default_bend_radius").unwrap_or(t),
         k_factor: num(state, node, "default_k_factor").unwrap_or(0.44),
         flat: None,
+        loft: None,
     })
 }
 
@@ -1123,6 +1127,9 @@ fn area2(p: &[P2]) -> f64 {
 /// union by the thickness on the fixed flange's plane.
 fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
     let mut body = parent_body(state, node)?;
+    if let Some(rulings) = body.loft.clone() {
+        return unfold_lofted(body, &rulings);
+    }
     let source = body.clone();
     if body.flanges.is_empty() {
         return Err("Unfold: this body has no flange records to develop".into());
@@ -2253,6 +2260,7 @@ fn contour_flange(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         radius: r,
         k_factor: k,
         flat: None,
+        loft: None,
     })
 }
 
@@ -2743,6 +2751,7 @@ fn from_solid(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         radius: r,
         k_factor: k,
         flat: None,
+        loft: None,
     };
     let inset = rip_gap / 2.0 + r + t;
     for (i, (a, b)) in straight.iter().enumerate() {
@@ -2903,4 +2912,139 @@ fn material_between(body: &SmBody, f: &Flange, a: f64, b: f64) -> bool {
         return false;
     }
     inside(&body.solid, f.to_world(c) + f.normal() * ((a + b) / 2.0))
+}
+
+// ===================================================================
+// Lofted bend
+// ===================================================================
+
+/// The world-space edges of an open profile (`CustomOpenShape`) in wire
+/// order, arcs kept exact.
+fn profile_edges(state: &State, shape: &str, plane: &Trsf) -> R<Vec<super::sm_loft::Edge>> {
+    use super::sm_loft::Edge;
+    let curves: Vec<Curve2> = match state.profiles.get(shape) {
+        Some(p) => p.curves.clone(),
+        None => vec![state
+            .curves
+            .get(shape)
+            .cloned()
+            .ok_or_else(|| format!("profile {shape} unresolved"))?],
+    };
+    let w = |p: P2| plane.apply_point(Pnt::new(p[0], p[1], 0.0));
+    let mut out = Vec::new();
+    for c in &curves {
+        match c {
+            Curve2::Line { p1, p2 } => {
+                out.push(Edge::Line(w(point2(state, p1)?), w(point2(state, p2)?)))
+            }
+            Curve2::Arc { p1, p2, bulge } => {
+                let (a, b) = (point2(state, p1)?, point2(state, p2)?);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l = d[0].hypot(d[1]);
+                if l < 1e-12 {
+                    continue;
+                }
+                if bulge.abs() < 1e-9 {
+                    out.push(Edge::Line(w(a), w(b)));
+                    continue;
+                }
+                let m = [
+                    (a[0] + b[0]) / 2.0 - d[1] / l * bulge,
+                    (a[1] + b[1]) / 2.0 + d[0] / l * bulge,
+                ];
+                let (c2, r) = circumcircle(a, m, b).ok_or("degenerate arc")?;
+                let ang = |p: P2| (p[1] - c2[1]).atan2(p[0] - c2[0]);
+                let (a0, am, a1) = (ang(a), ang(m), ang(b));
+                let ccw = |x: f64| (x - a0).rem_euclid(TAU);
+                // counter-clockwise a -> b passes through m?
+                let ccw_ok = ccw(am) < ccw(a1);
+                let sweep = if ccw_ok { ccw(a1) } else { TAU - ccw(a1) };
+                let sgn = if ccw_ok { 1.0 } else { -1.0 };
+                let c = w(c2);
+                let ex = (w(a) - c).normalized();
+                let ey = plane
+                    .apply_vector(Pnt::new(-a0.sin() * sgn, a0.cos() * sgn, 0.0))
+                    .normalized();
+                out.push(Edge::Arc { c, ex, ey, r, sweep });
+            }
+            Curve2::Poly { pts } => {
+                for s in pts.windows(2) {
+                    out.push(Edge::Line(w([s[0].x, s[0].y]), w([s[1].x, s[1].y])));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn plane_trsf_of_sketch(state: &State, sketch: Option<String>) -> Trsf {
+    sketch
+        .and_then(|s| state.sketches.get(&s))
+        .and_then(|si| si.plane_id.as_ref())
+        .and_then(|p| state.planes.get(p).copied())
+        .unwrap_or_else(Trsf::identity)
+}
+
+/// replicad's SheetMetalLoftedBend: the developable ruling strip between the
+/// two profiles thickened outward (sheetmetal/develop.ts, loftedSheet.ts).
+fn lofted_bend(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
+    use super::sm_loft as sl;
+    let t = num(state, node, "thickness").unwrap_or(1.0);
+    let ps = dep_id(&node.deps, "profile_start").ok_or("needs profile_start")?;
+    let pe = dep_id(&node.deps, "profile_end").ok_or("needs profile_end")?;
+    let start_plane = plane_trsf_of_sketch(state, dep_id(&node.deps, "start_sketch"));
+    let end_plane = plane_trsf_of_sketch(state, dep_id(&node.deps, "end_sketch"));
+    let a = sl::sample_profile(&profile_edges(state, &ps, &start_plane)?)?;
+    let b = sl::sample_profile(&profile_edges(state, &pe, &end_plane)?)?;
+    let dev = sl::developable_rulings(&a, &b)?;
+    // Not developable: replicad thickens a smooth loft instead; the best
+    // ruling strip stands in for it here, and Unfold refuses it.
+    let solid = sl::lofted_sheet_solid(&dev.rulings, t);
+    let (o, x, y, _) = axes(&start_plane);
+    Ok(SmBody {
+        solid,
+        flanges: vec![Flange {
+            id: id.to_string(),
+            origin: o,
+            x,
+            y,
+            thickness: t,
+            outline: Vec::new(),
+            cutouts: Vec::new(),
+        }],
+        bends: Vec::new(),
+        root: id.to_string(),
+        last: Some(id.to_string()),
+        thickness: t,
+        radius: num(state, node, "bend_radius").unwrap_or(1.0),
+        k_factor: 0.44,
+        flat: None,
+        loft: match dev.failure {
+            None => Some(dev.rulings),
+            Some(_) => None,
+        },
+    })
+}
+
+/// Unfold.ts `developLoftedBody`: the strip at the K-factor neutral surface
+/// unrolled with true lengths onto the start profile's sketch plane, then
+/// extruded by the thickness.
+fn unfold_lofted(mut body: SmBody, rulings: &[super::sm_loft::Ruling]) -> R<SmBody> {
+    use super::sm_loft as sl;
+    let source = body.clone();
+    let t = body.thickness;
+    let (na, nb) = sl::offset_rulings(rulings, body.k_factor * t);
+    let outline = clean2(sl::develop_ruled(&na, &nb));
+    if outline.len() < 3 {
+        return Err("Unfold: the lofted bend developed into a degenerate outline".into());
+    }
+    let root = body.root_flange()?.clone();
+    body.solid = flat_solid(&root.trsf(), &[outline], &[], t)?;
+    body.flat = Some(Box::new(Flat {
+        source,
+        fixed: root.id.clone(),
+        places: HashMap::new(),
+    }));
+    body.loft = None;
+    Ok(body)
 }

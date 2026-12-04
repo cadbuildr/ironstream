@@ -21,6 +21,7 @@ mod edits;
 mod geom_helpers;
 mod misc;
 pub mod sheet_metal;
+mod sm_loft;
 mod text;
 use geom_helpers::*;
 
