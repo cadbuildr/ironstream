@@ -14,6 +14,17 @@ compile(dagJson: string): {
 Input is a serialized CADbuildr foundation DAG; output is three.js-ready geometry
 (`positions` flat xyz, `indices` flat triangles) plus exact per-part volume.
 
+The viewer uses the stateful `Kernel` class instead (`compile`, `export_step`,
+`export_stl`, `clear_cache`, see `src/lib.rs`). Its viewer operations beyond meshing:
+
+- `export_dxf(partNodeId): string | undefined`: the sheet-metal flat pattern of a part of
+  the last compile as an R12 DXF (layers `OUTLINE`, `BEND_UP`, `BEND_DOWN`), the same file
+  the OCCT adapter writes. Only a part whose body is a `SheetMetalToSolid` of an `Unfold`
+  has one. `flat_pattern_parts()` lists those parts.
+- `diff(previousJson?, newJson?)`: geometry diff of two DAG versions, as the OCCT
+  adapter's `compileDiff`: `{ added, removed, common }` (each `{ positions, indices,
+  volume }`, world space) = new − previous, previous − new, new ∩ previous, plus `errors`.
+
 ## Build
 
 Until `ironstream-dag` merges to the ironstream repo's main and is consumable as a git

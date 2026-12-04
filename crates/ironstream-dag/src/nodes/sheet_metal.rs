@@ -136,6 +136,35 @@ pub struct Flat {
     source: SmBody,
     fixed: String,
     places: HashMap<String, Place>,
+    /// The 2D flat pattern (outlines + bend lines) for DXF export.
+    pub pattern: FlatPattern,
+}
+
+/// A flat pattern in the fixed flange's local 2D frame, as replicad's Unfold
+/// records it for DXF export (`flatOutlines2D` + `bendLines2D`): one closed
+/// outline per laid-out flange and bend-allowance strip, in layout order,
+/// then the cut-outs; one line per developed bend.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlatPattern {
+    pub outlines: Vec<FlatOutline>,
+    pub bend_lines: Vec<FlatBendLine>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatOutline {
+    /// Flange id, `<bend>-strip` or `<flange>-cut-<i>`.
+    pub id: String,
+    pub polyline: Vec<P2>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatBendLine {
+    /// `<parent flange>-<child flange>`.
+    pub id: String,
+    /// Signed bend angle (radians): >= 0 is "up", < 0 "down".
+    pub angle: f64,
+    pub start: P2,
+    pub end: P2,
 }
 
 impl SmBody {
@@ -231,7 +260,17 @@ pub fn process(state: &mut State, ty: &str, id: &str, node: &DagNode) {
                 }
             },
         };
+        // As replicad's sidecar: only the solid of an Unfold has a flat
+        // pattern (a refold or any later sheet-metal edit drops it).
+        let pattern = (state.type_of.get(&b).map(String::as_str) == Some("Unfold"))
+            .then(|| state.sm_bodies.get(&b))
+            .flatten()
+            .and_then(|sm| sm.flat.as_ref())
+            .map(|f| std::sync::Arc::new(f.pattern.clone()));
         put_op(state, id, solid);
+        if let (Some(p), Some(op)) = (pattern, state.operations.get_mut(id)) {
+            op.shape = OpShape::Flat(p);
+        }
         return;
     }
     let r = match ty {
@@ -1149,19 +1188,32 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
     let mut layouts: Vec<Vec<P2>> = Vec::new();
     let mut holes: Vec<Vec<P2>> = Vec::new();
     let mut placed_at: HashMap<String, (Place, Vec<P2>)> = HashMap::new();
+    // The DXF view of the same layout: outlines (ids as replicad's) and bend lines.
+    let mut outline_ids: Vec<String> = Vec::new();
+    let mut hole_ids: Vec<String> = Vec::new();
+    let mut bend_lines: Vec<FlatBendLine> = Vec::new();
     let mut place_flange =
         |f: &Flange,
          p: Place,
          layouts: &mut Vec<Vec<P2>>,
+         outline_ids: &mut Vec<String>,
          placed_at: &mut HashMap<String, (Place, Vec<P2>)>| {
             let flat: Vec<P2> = f.outline.iter().map(|q| p.at(*q)).collect();
             layouts.push(flat.clone());
+            outline_ids.push(f.id.clone());
             for c in &f.cutouts {
                 holes.push(c.iter().map(|q| p.at(*q)).collect());
+                hole_ids.push(f.id.clone());
             }
             placed_at.insert(f.id.clone(), (p, flat));
         };
-    place_flange(&fixed, Place::IDENTITY, &mut layouts, &mut placed_at);
+    place_flange(
+        &fixed,
+        Place::IDENTITY,
+        &mut layouts,
+        &mut outline_ids,
+        &mut placed_at,
+    );
     let mut queue = VecDeque::from([fixed_id.clone()]);
     while let Some(id) = queue.pop_front() {
         let (known_place, known_poly) = placed_at.get(&id).cloned().unwrap();
@@ -1199,8 +1251,15 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
                 continue;
             };
             let other = other.clone();
-            place_flange(&other, p, &mut layouts, &mut placed_at);
+            place_flange(&other, p, &mut layouts, &mut outline_ids, &mut placed_at);
             let child_place = if known_is_parent { p } else { known_place };
+            let bend_id = format!("{}-{}", bend.parent, bend.child);
+            bend_lines.push(FlatBendLine {
+                id: bend_id.clone(),
+                angle: bend.angle,
+                start: child_place.at(fold_child[0]),
+                end: child_place.at(fold_child[1]),
+            });
             if arc > 1e-6 {
                 let strip = [
                     [0.0, -arc],
@@ -1209,15 +1268,37 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
                     [0.0, 0.0],
                 ];
                 layouts.push(strip.iter().map(|q| child_place.at(*q)).collect());
+                outline_ids.push(format!("{bend_id}-strip"));
             }
             queue.push_back(other.id.clone());
         }
     }
     body.solid = flat_solid(&fixed.trsf(), &layouts, &holes, t)?;
+    // replicad keeps outlines with >= 3 points, then every cut-out.
+    let mut outlines: Vec<FlatOutline> = outline_ids
+        .into_iter()
+        .zip(layouts)
+        .filter(|(_, p)| p.len() >= 3)
+        .map(|(id, polyline)| FlatOutline { id, polyline })
+        .collect();
+    outlines.extend(
+        hole_ids
+            .into_iter()
+            .zip(holes)
+            .enumerate()
+            .map(|(i, (id, polyline))| FlatOutline {
+                id: format!("{id}-cut-{i}"),
+                polyline,
+            }),
+    );
     body.flat = Some(Box::new(Flat {
         source,
         fixed: fixed_id,
         places: placed_at.into_iter().map(|(k, v)| (k, v.0)).collect(),
+        pattern: FlatPattern {
+            outlines,
+            bend_lines,
+        },
     }));
     Ok(body)
 }
@@ -3048,11 +3129,18 @@ fn unfold_lofted(mut body: SmBody, rulings: &[super::sm_loft::Ruling]) -> R<SmBo
         return Err("Unfold: the lofted bend developed into a degenerate outline".into());
     }
     let root = body.root_flange()?.clone();
-    body.solid = flat_solid(&root.trsf(), &[outline], &[], t)?;
+    body.solid = flat_solid(&root.trsf(), std::slice::from_ref(&outline), &[], t)?;
     body.flat = Some(Box::new(Flat {
         source,
         fixed: root.id.clone(),
         places: HashMap::new(),
+        pattern: FlatPattern {
+            outlines: vec![FlatOutline {
+                id: root.id.clone(),
+                polyline: outline,
+            }],
+            bend_lines: Vec::new(),
+        },
     }));
     body.loft = None;
     Ok(body)

@@ -6,7 +6,10 @@ Integration layer between CADbuildr's kernel-agnostic foundation DAG and the
 `ironstream` kernel. Walks a serialized `CompilerInputDAG` node-by-node (the same
 processing model as the replicad/truck adapters), resolves each node's deps,
 emits IronStream solids, and combines per-part operations (fuse additive, cut
-subtractive). Also provides bbox + voxel IOU metrics.
+subtractive). Also provides bbox + voxel IOU metrics, sheet-metal flat-pattern
+DXF export (`CompileResult::flat_patterns` + `dxf::write_dxf`, the OCCT
+adapter's file) and the viewer's geometry diff (`diff::diff`: added / removed /
+common between two versions). `tests/dxf_diff.rs` checks both against replicad.
 
 ## Tags
 

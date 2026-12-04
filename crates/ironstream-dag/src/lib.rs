@@ -20,6 +20,8 @@
 #![allow(clippy::manual_range_contains)]
 
 pub mod dag;
+pub mod diff;
+pub mod dxf;
 pub mod features;
 pub mod instance;
 pub mod iou;
@@ -37,6 +39,9 @@ pub struct CompileResult {
     pub errors: Vec<String>,
     pub unsupported: Vec<String>,
     pub stats: CompileStats,
+    /// Part node id -> sheet-metal flat pattern, for the parts that have one
+    /// (see [`dxf`]); `dxf::write_dxf` writes it.
+    pub flat_patterns: std::collections::HashMap<String, state::FlatPatternRef>,
 }
 
 /// A compiler that keeps its part and operation caches between compiles, so
@@ -49,6 +54,7 @@ pub struct Compiler {
     op_cache: std::collections::HashMap<instance::Key, state::OpResult>,
     prev_parts: std::collections::HashSet<instance::Key>,
     prev_ops: std::collections::HashSet<instance::Key>,
+    flat_cache: std::collections::HashMap<instance::Key, state::FlatPatternRef>,
 }
 
 impl Compiler {
@@ -59,6 +65,7 @@ impl Compiler {
             op_cache: Default::default(),
             prev_parts: Default::default(),
             prev_ops: Default::default(),
+            flat_cache: Default::default(),
         }
     }
 
@@ -93,6 +100,7 @@ impl Compiler {
         self.op_cache.clear();
         self.prev_parts.clear();
         self.prev_ops.clear();
+        self.flat_cache.clear();
     }
 
     pub fn compile(&mut self, input: &dag::CompilerInputDag) -> CompileResult {
@@ -100,6 +108,7 @@ impl Compiler {
         state.mesh_params = self.mesh_params;
         state.part_cache = std::mem::take(&mut self.part_cache);
         state.op_cache = std::mem::take(&mut self.op_cache);
+        state.flat_cache = std::mem::take(&mut self.flat_cache);
         nodes::compile(input, &mut state);
 
         // Keep what this compile and the one before used: an edit and its
@@ -112,6 +121,9 @@ impl Compiler {
         self.op_cache = std::mem::take(&mut state.op_cache);
         self.op_cache
             .retain(|k, _| used_ops.contains(k) || self.prev_ops.contains(k));
+        self.flat_cache = std::mem::take(&mut state.flat_cache);
+        let parts_kept = &self.part_cache;
+        self.flat_cache.retain(|k, _| parts_kept.contains_key(k));
         self.prev_parts = used_parts;
         self.prev_ops = used_ops;
 
@@ -127,6 +139,7 @@ impl Compiler {
             errors: state.errors,
             unsupported: state.unsupported,
             stats: state.stats,
+            flat_patterns: state.flat_patterns,
         }
     }
 }

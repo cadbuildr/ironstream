@@ -99,6 +99,9 @@ pub enum OpShape {
     /// An open surface (SurfaceLoft, ExtrudedSurface, ...): the sheet's
     /// triangles, for Thicken. The op's solid is the same mesh.
     Sheet(TriMesh),
+    /// `SheetMetalToSolid` of an `Unfold`: a plain solid that also carries
+    /// its 2D flat pattern (DXF export).
+    Flat(FlatPatternRef),
 }
 
 /// A finished part: its combined solid and display name.
@@ -193,7 +196,16 @@ pub struct State {
     /// BSpline id -> its interpolation points (refitted per shape, see
     /// `nodes::curves_extra::profile_curves`)
     pub bspline_points: HashMap<String, Vec<P2>>,
+    /// Part node id -> its sheet-metal flat pattern (a part whose body is
+    /// one `SheetMetalToSolid` of an `Unfold`, as replicad's DXF export).
+    pub flat_patterns: HashMap<String, FlatPatternRef>,
+    /// Part key -> flat pattern, kept across compiles by `Compiler` (an
+    /// instanced part reuses its source's pattern; its ops are not built).
+    pub flat_cache: HashMap<crate::instance::Key, FlatPatternRef>,
 }
+
+/// A shared sheet-metal flat pattern (see [`crate::nodes::sheet_metal::FlatPattern`]).
+pub type FlatPatternRef = std::sync::Arc<crate::nodes::sheet_metal::FlatPattern>;
 
 impl State {
     pub fn new() -> Self {

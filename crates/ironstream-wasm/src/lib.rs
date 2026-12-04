@@ -348,6 +348,91 @@ impl Kernel {
         Ok(ironstream::mesh_io::write_binary_stl(&all))
     }
 
+    /// The sheet-metal flat pattern of one instance (Part node id) of the
+    /// last compile as an R12 DXF (layers OUTLINE / BEND_UP / BEND_DOWN, mm),
+    /// the file replicad's DXF export writes. `undefined` when the part has
+    /// none: only a part whose body is a `SheetMetalToSolid` of an `Unfold`
+    /// has one. No recompile.
+    pub fn export_dxf(&self, node_id: &str) -> Result<Option<String>, JsValue> {
+        let r = self
+            .last
+            .as_ref()
+            .ok_or_else(|| js_err("nothing compiled yet"))?;
+        Ok(r.flat_patterns
+            .get(node_id)
+            .map(|p| ironstream_dag::dxf::write_dxf(p)))
+    }
+
+    /// Part node ids of the last compile that have a flat pattern (DXF).
+    pub fn flat_pattern_parts(&self) -> Vec<String> {
+        self.last
+            .as_ref()
+            .map(|r| {
+                r.parts
+                    .iter()
+                    .filter(|p| r.flat_patterns.contains_key(&p.node_id))
+                    .map(|p| p.node_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Geometry diff of two DAG versions (JSON; either may be undefined),
+    /// as the OCCT viewer's `compileDiff`: each version's parts fused in
+    /// world space, then `added` = new − previous, `removed` = previous −
+    /// new, `common` = new ∩ previous. Returns
+    /// `{ added, removed, common }`, each `{ positions, indices, volume }`
+    /// (world space), plus the `errors` of both compiles. Uses the kernel's
+    /// caches but leaves the last compile (exports, `reused` meshes) alone.
+    pub fn diff(
+        &mut self,
+        previous_json: Option<String>,
+        new_json: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        use js_sys::{Array, Float32Array, Object, Reflect, Uint32Array};
+        let mut errors: Vec<String> = Vec::new();
+        let mut build =
+            |json: Option<String>| -> Result<Vec<ironstream_dag::state::PartResult>, JsValue> {
+                let Some(json) = json else {
+                    return Ok(Vec::new());
+                };
+                let input =
+                    ironstream_dag::dag::CompilerInputDag::from_json(&json).map_err(js_err)?;
+                let r = self.compiler.compile(&input);
+                errors.extend(r.errors);
+                Ok(r.parts)
+            };
+        let previous = build(previous_json)?;
+        let new = build(new_json)?;
+        let d = ironstream_dag::diff::diff(&previous, &new);
+        let set = |o: &Object, k: &str, v: &JsValue| {
+            Reflect::set(o, &JsValue::from_str(k), v).map(|_| ())
+        };
+        let side = |s: &ironstream::prelude::Solid| -> Result<JsValue, JsValue> {
+            let o = Object::new();
+            let (p, ix) = if s.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                mesh_arrays(s.mesh())
+            };
+            set(&o, "positions", &Float32Array::from(&p[..]).into())?;
+            set(&o, "indices", &Uint32Array::from(&ix[..]).into())?;
+            let v = if s.is_empty() { 0.0 } else { s.volume() };
+            set(&o, "volume", &JsValue::from_f64(v))?;
+            Ok(o.into())
+        };
+        let out = Object::new();
+        set(&out, "added", &side(&d.added)?)?;
+        set(&out, "removed", &side(&d.removed)?)?;
+        set(&out, "common", &side(&d.common)?)?;
+        let errs = errors
+            .iter()
+            .map(|e| JsValue::from_str(e))
+            .collect::<Array>();
+        set(&out, "errors", &errs)?;
+        Ok(out.into())
+    }
+
     /// Drop the caches (the next compile builds and sends everything).
     pub fn clear_cache(&mut self) {
         self.compiler.clear();

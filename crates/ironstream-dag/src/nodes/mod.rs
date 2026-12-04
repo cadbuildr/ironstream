@@ -2788,6 +2788,9 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
         if let Some(local) = state.part_cache.get(&key) {
             let solid = local.transformed(&frame);
             state.used_parts.insert(key);
+            if let Some(p) = state.flat_cache.get(&key).cloned() {
+                state.flat_patterns.insert(id.to_string(), p);
+            }
             if state.preexisting_parts.contains(&key) {
                 state.stats.parts_cached += 1;
             } else {
@@ -2867,10 +2870,29 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     // solids are world-placed. Applying the part frame again put assembly
     // parts at twice their offset (LegoRow, gear_pair, Playground, PrusaI3).
     let solid = body.cleaned(1e-6);
+    // replicad exports a DXF for a part whose body is the flat solid itself:
+    // its one built operation is a `SheetMetalToSolid` of an `Unfold`.
+    let built: Vec<&String> = op_ids
+        .iter()
+        .filter(|o| state.operations.contains_key(*o))
+        .collect();
+    let pattern = match built.as_slice() {
+        [only] => match &state.operations[*only].shape {
+            OpShape::Flat(p) => Some(p.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(p) = &pattern {
+        state.flat_patterns.insert(id.to_string(), p.clone());
+    }
     let inst = if let Some(Role::Build(key)) = role {
         state
             .part_cache
             .insert(key, solid.transformed(&instance::inverse(&frame)));
+        if let Some(p) = pattern {
+            state.flat_cache.insert(key, p);
+        }
         state.used_parts.insert(key);
         Some(PartInstance {
             key: format!("{key:032x}"),
