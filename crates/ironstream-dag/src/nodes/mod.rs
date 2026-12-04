@@ -17,6 +17,7 @@ use ironstream::prelude::*;
 use std::f64::consts::PI;
 
 mod curves;
+mod curves_extra;
 mod edits;
 mod geom_helpers;
 mod misc;
@@ -123,7 +124,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         }
         "Polygon" | "CustomClosedShape" | "Rectangle" | "Square" | "Hexagon" | "RegularPolygon"
         | "Triangle" | "Trapezoid" | "CustomOpenShape" => {
-            let curves = gather_profile_curves(state, node);
+            let curves = curves_extra::profile_curves(state, node);
             state.profiles.insert(
                 id.to_string(),
                 Profile {
@@ -215,6 +216,13 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "IntersectionCurve" => curves::op_intersection_curve(state, id, node),
         "IsoparametricCurve" => curves::op_iso_curve(state, id, node),
         "ProjectedEdges" => curves::op_projected_edges(state, id, node),
+        "Bezier" => curves_extra::op_bezier(state, id, node),
+        "BSpline" => curves_extra::op_bspline(state, id, node),
+        "Offset2D" => curves_extra::op_offset2d(state, id, node),
+        "Trace" => curves_extra::op_trace(state, id, node),
+        "CompositeCurve" => curves_extra::op_composite_curve(state, id, node),
+        "ProjectedCurve" => curves_extra::op_projected_curve(state, id, node),
+        "Project" => curves_extra::op_project(state, id, node),
         "FillSurface" | "BoundarySurface" | "OffsetSurface" | "ExtendSurface" => {
             edits::op_surface_tool(state, type_name, id, node)
         }
