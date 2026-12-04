@@ -81,6 +81,10 @@ pub struct CompileOptions {
 pub struct MeshOptions {
     pub circle_segments: Option<usize>,
     pub min_edge: Option<f64>,
+    /// OCCT-style linear deflection (the viewer's `meshConfig.tolerance`).
+    pub tolerance: Option<f64>,
+    /// OCCT-style angular deflection in radians (`meshConfig.angularTolerance`).
+    pub angular_tolerance: Option<f64>,
 }
 
 /// Surface Rust panics as readable console errors instead of `unreachable`.
@@ -179,12 +183,14 @@ pub fn compile(dag_json: &str) -> Result<JsValue, JsValue> {
 /// `compile(dagJson)` returns
 /// `{ meshes: [{ key, positions, indices, volume, reused }],
 ///    instances: [{ name, node_id, mesh_key, transform }],
-///    errors, unsupported, cache: { hits, misses, bytes } }`:
+///    errors, unsupported, cache: { hits, misses, bytes },
+///    construction: { frames, planes, sketches } }`:
 /// one part-local mesh per key (a key is the content hash of a part's
 /// sub-DAG, frame excluded, so it is stable across compiles and always meshes
 /// the same), one instance per part with its local -> world `transform`
 /// (16 floats, column-major). A mesh whose key was in the previous result is
-/// sent as `reused: true` without arrays.
+/// sent as `reused: true` without arrays. `construction` is what a viewer
+/// draws besides the meshes (see `construction_js`).
 #[wasm_bindgen]
 pub struct Kernel {
     compiler: Compiler,
@@ -203,7 +209,11 @@ impl Kernel {
         }
     }
 
-    /// `{ circleSegments?, minEdge? }`. Changing them clears the caches.
+    /// `{ circleSegments?, minEdge?, tolerance?, angularTolerance? }`.
+    /// `tolerance` / `angularTolerance` are OCCT's mesh deflections (what the
+    /// viewer's `meshConfig` carries, see `MeshParams::from_tolerances`);
+    /// `circleSegments` / `minEdge` override what they derive. Nothing (or
+    /// `{}`) restores the default. Changing them clears the caches.
     #[wasm_bindgen(js_name = setMeshOptions)]
     pub fn set_mesh_options(&mut self, options: JsValue) -> Result<(), JsValue> {
         let o: MeshOptions = if options.is_undefined() || options.is_null() {
@@ -211,7 +221,14 @@ impl Kernel {
         } else {
             serde_wasm_bindgen::from_value(options).map_err(js_err)?
         };
-        let mut mp = MeshParams::default();
+        let mut mp = if o.tolerance.is_some() || o.angular_tolerance.is_some() {
+            MeshParams::from_tolerances(
+                o.tolerance.unwrap_or(0.0),
+                o.angular_tolerance.unwrap_or(0.0),
+            )
+        } else {
+            MeshParams::default()
+        };
         if let Some(n) = o.circle_segments {
             mp.circle_segments = n.max(8);
             mp.lat_segments = (n / 2).max(4);
@@ -297,6 +314,11 @@ impl Kernel {
             &JsValue::from_f64(s.ops_cached as f64),
         )?;
         set(&out, "cache", &cache)?;
+        set(
+            &out,
+            "construction",
+            &construction_js(&result.construction)?,
+        )?;
         self.last = Some(result);
         Ok(out.into())
     }
@@ -353,6 +375,68 @@ impl Kernel {
         self.compiler.clear();
         self.sent.clear();
     }
+}
+
+/// `{ frames: [{ id, name?, parent_id?, transform, display }],
+///    planes: [{ id, name?, frame_id?, transform, display }],
+///    sketches: [{ id, plane, elements: [{ id, type, paths, bounds, viewbox }] }] }`
+/// — transforms are column-major local -> world (16 floats); sketch `paths`
+/// are SVG path data in replicad's convention (Y mirrored). Only a DAG whose
+/// root is a `Sketch` has a sketch.
+fn construction_js(c: &ironstream_dag::construction::Construction) -> Result<JsValue, JsValue> {
+    use js_sys::{Array, Float64Array, Object, Reflect};
+    let set =
+        |o: &Object, k: &str, v: &JsValue| Reflect::set(o, &JsValue::from_str(k), v).map(|_| ());
+    let opt = |o: &Object, k: &str, v: &Option<String>| match v {
+        Some(s) => set(o, k, &JsValue::from_str(s)),
+        None => Ok(()),
+    };
+    let tf =
+        |t: &ironstream::gp::Trsf| -> JsValue { Float64Array::from(&column_major(t)[..]).into() };
+    let frames = Array::new();
+    for f in &c.frames {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&f.id))?;
+        opt(&o, "name", &f.name)?;
+        opt(&o, "parent_id", &f.parent_id)?;
+        set(&o, "transform", &tf(&f.transform))?;
+        set(&o, "display", &JsValue::from_bool(f.display))?;
+        frames.push(&o);
+    }
+    let planes = Array::new();
+    for p in &c.planes {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&p.id))?;
+        opt(&o, "name", &p.name)?;
+        opt(&o, "frame_id", &p.frame_id)?;
+        set(&o, "transform", &tf(&p.transform))?;
+        set(&o, "display", &JsValue::from_bool(p.display))?;
+        planes.push(&o);
+    }
+    let sketches = Array::new();
+    for s in &c.sketches {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&s.id))?;
+        set(&o, "plane", &tf(&s.plane))?;
+        let elements = Array::new();
+        for e in &s.elements {
+            let eo = Object::new();
+            set(&eo, "id", &JsValue::from_str(&e.id))?;
+            set(&eo, "type", &JsValue::from_str(&e.type_name))?;
+            let paths: Array = e.paths.iter().map(|d| JsValue::from_str(d)).collect();
+            set(&eo, "paths", &paths)?;
+            set(&eo, "bounds", &Float64Array::from(&e.bounds[..]).into())?;
+            set(&eo, "viewbox", &JsValue::from_str(&e.viewbox))?;
+            elements.push(&eo);
+        }
+        set(&o, "elements", &elements)?;
+        sketches.push(&o);
+    }
+    let out = Object::new();
+    set(&out, "frames", &frames)?;
+    set(&out, "planes", &planes)?;
+    set(&out, "sketches", &sketches)?;
+    Ok(out.into())
 }
 
 /// Content fingerprint of a mesh (for parts that are not instanced).

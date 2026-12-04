@@ -3031,3 +3031,9 @@ pub fn compile(input: &CompilerInputDag, state: &mut State) {
         dispatch(state, &type_name, &id, node);
     }
 }
+
+/// A closed sketch shape's loop in sketch-local coordinates (for previews).
+pub fn shape_loop_local(state: &State, shape_id: &str) -> Option<Vec<P2>> {
+    resolve_shape_loop(state, shape_id, &Trsf::identity())
+        .map(|l| l.iter().map(|p| P2 { x: p.x, y: p.y }).collect())
+}

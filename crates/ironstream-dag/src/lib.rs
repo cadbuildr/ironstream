@@ -19,6 +19,7 @@
 // in the arc/winding math.
 #![allow(clippy::manual_range_contains)]
 
+pub mod construction;
 pub mod dag;
 pub mod features;
 pub mod instance;
@@ -37,6 +38,8 @@ pub struct CompileResult {
     pub errors: Vec<String>,
     pub unsupported: Vec<String>,
     pub stats: CompileStats,
+    /// Frames, planes and the root sketch's preview (see [`construction`]).
+    pub construction: construction::Construction,
 }
 
 /// A compiler that keeps its part and operation caches between compiles, so
@@ -115,6 +118,8 @@ impl Compiler {
         self.prev_parts = used_parts;
         self.prev_ops = used_ops;
 
+        let construction = construction::collect(input, &state);
+
         // Preserve discovery order of parts.
         let parts = state
             .part_order
@@ -127,6 +132,7 @@ impl Compiler {
             errors: state.errors,
             unsupported: state.unsupported,
             stats: state.stats,
+            construction,
         }
     }
 }
