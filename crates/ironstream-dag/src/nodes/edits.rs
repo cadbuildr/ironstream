@@ -268,6 +268,8 @@ pub fn op_face_edit(state: &mut State, ty: &str, id: &str, node: &DagNode) {
                 for i in features::select_faces(&faces, &rule) {
                     if let Some((n, d)) = faces[i].plane {
                         out = features::replace_plane(&out, &faces[i], n, d + dist);
+                    } else {
+                        out = offset_curved_face(&out, &faces, i, dist);
                     }
                 }
                 out
@@ -1031,4 +1033,108 @@ fn full_round(s: &Solid, f: &features::MFace, n: Pnt, d: f64) -> Solid {
     let upper = features::polytope(&[(-n, -(d - r))], lo, hi);
     let half = common(&cyl, &upper);
     fuse(&cut(s, &slab), &half)
+}
+
+/// Offset a curved face by `dist` along its normals: a slab grown from the
+/// face (extended past its edges) is clipped by the planes of the planar
+/// faces around it (a convex neighbour bounds the slab from inside, a concave
+/// one from outside), then fused on (dist > 0) or cut away (dist < 0).
+fn offset_curved_face(s: &Solid, faces: &[features::MFace], i: usize, dist: f64) -> Solid {
+    if dist.abs() < 1e-12 {
+        return s.clone();
+    }
+    let mut sheet = TriMesh::new();
+    for t in &faces[i].tris {
+        sheet.push_triangle(t[0], t[1], t[2]);
+    }
+    let scale = features::scale_of(&sheet);
+    let sheet = sheet.welded(1e-7 * scale);
+    let normals = features::vertex_normals(&sheet);
+    // push the open boundary out along the surface
+    let loops = features::boundary_loops(&sheet);
+    let on_b: std::collections::HashSet<usize> = loops.iter().flatten().copied().collect();
+    let mut grown = sheet.clone();
+    let mut push = vec![Pnt::new(0.0, 0.0, 0.0); sheet.verts.len()];
+    for tr in &sheet.tris {
+        for k in 0..3 {
+            let (a, b, c) = (tr[k], tr[(k + 1) % 3], tr[(k + 2) % 3]);
+            if !(on_b.contains(&a) && on_b.contains(&b)) {
+                continue;
+            }
+            // only true open edges
+            let shared = sheet
+                .tris
+                .iter()
+                .filter(|t| t.contains(&a) && t.contains(&b))
+                .count();
+            if shared != 1 {
+                continue;
+            }
+            let (pa, pb, pc) = (sheet.verts[a], sheet.verts[b], sheet.verts[c]);
+            let e = (pb - pa).normalized();
+            let foot = pa + e * (pc - pa).dot(e);
+            let out = (foot - pc).normalized();
+            push[a] = push[a] + out;
+            push[b] = push[b] + out;
+        }
+    }
+    let ext = 2.0 * dist.abs() + 1e-3 * scale;
+    for (vi, p) in push.iter().enumerate() {
+        if p.norm() > 1e-12 {
+            let n = normals[vi];
+            let d = (*p - n * p.dot(n)).normalized();
+            grown.verts[vi] = grown.verts[vi] + d * ext;
+        }
+    }
+    let tool = if dist > 0.0 {
+        features::thicken_sheet(&grown, 0.0, dist)
+    } else {
+        features::thicken_sheet(&grown, dist, 0.0)
+    };
+    // planar neighbours (sharing a boundary point)
+    let bpts: Vec<Pnt> = on_b.iter().map(|&v| sheet.verts[v]).collect();
+    let tol = 1e-6 * scale.max(1.0);
+    let mut planes: Vec<(Pnt, f64)> = Vec::new();
+    for (j, f) in faces.iter().enumerate() {
+        if j == i {
+            continue;
+        }
+        let Some((n, d)) = f.plane else { continue };
+        let touch: Vec<&Pnt> = bpts
+            .iter()
+            .filter(|b| f.points().any(|q| (*q - **b).norm() < tol))
+            .collect();
+        if touch.is_empty() {
+            continue;
+        }
+        // convex edge: the neighbour lies behind the curved face's normal
+        let b = *touch[0];
+        // centroid of the neighbour's triangle at that point
+        let Some(t) = f
+            .tris
+            .iter()
+            .find(|t| t.iter().any(|q| (*q - b).norm() < tol))
+        else {
+            continue;
+        };
+        let fc = (t[0] + t[1] + t[2]) * (1.0 / 3.0);
+        let bi = sheet
+            .verts
+            .iter()
+            .position(|v| (*v - b).norm() < tol)
+            .unwrap_or(0);
+        let convex = normals[bi].dot(fc - b) < 0.0;
+        planes.push(if convex { (n, d) } else { (-n, -d) });
+    }
+    let (lo, hi) = features::bound_of(&tool, 1.0);
+    let tool = if planes.is_empty() {
+        tool
+    } else {
+        common(&tool, &features::polytope(&planes, lo, hi))
+    };
+    if dist > 0.0 {
+        fuse(s, &tool)
+    } else {
+        cut(s, &tool)
+    }
 }
