@@ -32,6 +32,8 @@ pub enum Curve2 {
     /// A circular arc from p1 to p2 bulging through a sagitta `bulge`
     /// (perpendicular offset of the midpoint), discretized on demand.
     Arc { p1: String, p2: String, bulge: f64 },
+    /// A sampled curve (an interpolated Spline), endpoints included.
+    Poly { pts: Vec<P2> },
 }
 
 /// A closed 2D profile: an ordered list of sketch curves forming a loop.
@@ -92,12 +94,16 @@ pub enum OpShape {
     },
     /// Helical sweep of a planar section (no twist).
     Helical(crate::thread::HelicalSweep),
-    /// An edit of one input body (Fillet / Shell / ... with a `solid`): its
-    /// solid replaces the part's running body instead of fusing into it.
-    Body,
+    /// An edit of input operation `.0` (Fillet / Shell / ... with a
+    /// `solid`): in a part that lists that input, its solid takes the input's
+    /// place (replicad's fold); otherwise it is a feature of its own.
+    Edit(String),
     /// An edit of the part's running body (no `solid` input), applied when
     /// the part is assembled; the op's own solid is empty.
     Modify(crate::features::Modifier),
+    /// An open surface (SurfaceLoft, ExtrudedSurface, ...): the sheet's
+    /// triangles, for Thicken. The op's solid is the same mesh.
+    Sheet(TriMesh),
 }
 
 /// A finished part: its combined solid and display name.

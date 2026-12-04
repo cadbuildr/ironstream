@@ -260,6 +260,161 @@ fn profile_local_loop(state: &State, profile: &crate::state::Profile) -> Vec<P2>
                     }
                 }
             }
+            Curve2::Poly { pts } => {
+                if pts.len() >= 2 {
+                    out.extend_from_slice(&pts[..pts.len() - 1]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The points of one curve, start to end.
+fn curve_points(state: &State, c: &Curve2) -> Vec<P2> {
+    match c {
+        Curve2::Line { p1, p2 } => [p1, p2]
+            .iter()
+            .filter_map(|p| state.points2d.get(*p).copied())
+            .collect(),
+        Curve2::Arc { p1, p2, bulge } => match (state.points2d.get(p1), state.points2d.get(p2)) {
+            (Some(a), Some(b)) => {
+                let mut v = vec![*a];
+                if bulge.abs() > 1e-9 {
+                    v.extend(discretize_arc(*a, *b, *bulge, &state.mesh_params));
+                }
+                v.push(*b);
+                v
+            }
+            _ => Vec::new(),
+        },
+        Curve2::Poly { pts } => pts.clone(),
+    }
+}
+
+/// An open shape (CustomOpenShape, a single curve) as a world polyline, its
+/// curves chained end to end (each flipped to continue the last).
+pub fn resolve_open_curve(state: &State, shape_id: &str, plane: &Trsf) -> Option<Vec<Pnt>> {
+    let curves: Vec<Curve2> = match state.profiles.get(shape_id) {
+        Some(p) => p.curves.clone(),
+        None => vec![state.curves.get(shape_id)?.clone()],
+    };
+    let close = |a: P2, b: P2| (a.x - b.x).hypot(a.y - b.y) < 1e-7;
+    let mut out: Vec<P2> = Vec::new();
+    for c in &curves {
+        let mut pts = curve_points(state, c);
+        if pts.is_empty() {
+            continue;
+        }
+        if let Some(&last) = out.last() {
+            let (f, l) = (pts[0], pts[pts.len() - 1]);
+            if !close(f, last) && close(l, last) {
+                pts.reverse();
+            }
+            if close(pts[0], last) {
+                pts.remove(0);
+            }
+        }
+        out.extend(pts);
+    }
+    (out.len() >= 2).then(|| {
+        out.iter()
+            .map(|p| plane.apply_point(Pnt::new(p.x, p.y, 0.0)))
+            .collect()
+    })
+}
+
+/// Sample the C2 cubic through `pts` (chord-length spans, natural-like
+/// end tangents as replicad's interpolated spline), `per_span` steps a span.
+pub fn interpolate_spline(pts: &[P2], per_span: usize) -> Vec<P2> {
+    let mut p: Vec<P2> = Vec::new();
+    for q in pts {
+        if p.last()
+            .is_none_or(|l: &P2| (q.x - l.x).hypot(q.y - l.y) > 1e-9)
+        {
+            p.push(*q);
+        }
+    }
+    let n = p.len().saturating_sub(1);
+    if n < 1 {
+        return p;
+    }
+    let h: Vec<f64> = (0..n)
+        .map(|i| (p[i + 1].x - p[i].x).hypot(p[i + 1].y - p[i].y))
+        .collect();
+    let d = |i: usize| ((p[i + 1].x - p[i].x) / h[i], (p[i + 1].y - p[i].y) / h[i]);
+    let (mut a, mut b, mut c) = (vec![0.0; n + 1], vec![2.0; n + 1], vec![0.0; n + 1]);
+    let mut r = vec![(0.0, 0.0); n + 1];
+    c[0] = 1.0;
+    r[0] = (3.0 * d(0).0, 3.0 * d(0).1);
+    for i in 1..n {
+        a[i] = h[i];
+        b[i] = 2.0 * (h[i - 1] + h[i]);
+        c[i] = h[i - 1];
+        let (d0, d1) = (d(i - 1), d(i));
+        r[i] = (
+            3.0 * (d0.0 * h[i] + d1.0 * h[i - 1]),
+            3.0 * (d0.1 * h[i] + d1.1 * h[i - 1]),
+        );
+    }
+    a[n] = 1.0;
+    r[n] = (3.0 * d(n - 1).0, 3.0 * d(n - 1).1);
+    if n >= 3 {
+        // Not-a-knot ends (OCCT GeomAPI_Interpolate): the first two and the
+        // last two spans share one cubic.
+        let (h0, h1) = (h[0], h[1]);
+        let (e0, e1) = (d(0), d(1));
+        b[0] = h1;
+        c[0] = h0 + h1;
+        let k = (h0 + 2.0 * (h0 + h1)) * h1;
+        r[0] = (
+            (k * e0.0 + h0 * h0 * e1.0) / (h0 + h1),
+            (k * e0.1 + h0 * h0 * e1.1) / (h0 + h1),
+        );
+        let (g0, g1) = (h[n - 2], h[n - 1]);
+        let (f0, f1) = (d(n - 2), d(n - 1));
+        a[n] = g0 + g1;
+        b[n] = g0;
+        let k = (2.0 * (g0 + g1) + g1) * g0;
+        r[n] = (
+            (g1 * g1 * f0.0 + k * f1.0) / (g0 + g1),
+            (g1 * g1 * f0.1 + k * f1.1) / (g0 + g1),
+        );
+    }
+    for i in 1..=n {
+        let k = a[i] / b[i - 1];
+        b[i] -= k * c[i - 1];
+        r[i] = (r[i].0 - k * r[i - 1].0, r[i].1 - k * r[i - 1].1);
+    }
+    let mut m = vec![(0.0, 0.0); n + 1];
+    m[n] = (r[n].0 / b[n], r[n].1 / b[n]);
+    for i in (0..n).rev() {
+        m[i] = (
+            (r[i].0 - m[i + 1].0 * c[i]) / b[i],
+            (r[i].1 - m[i + 1].1 * c[i]) / b[i],
+        );
+    }
+    let mut out = vec![p[0]];
+    for i in 0..n {
+        let s = h[i] / 3.0;
+        let c0 = p[i];
+        let c1 = P2 {
+            x: p[i].x + m[i].0 * s,
+            y: p[i].y + m[i].1 * s,
+        };
+        let c2 = P2 {
+            x: p[i + 1].x - m[i + 1].0 * s,
+            y: p[i + 1].y - m[i + 1].1 * s,
+        };
+        let c3 = p[i + 1];
+        for k in 1..=per_span {
+            let t = k as f64 / per_span as f64;
+            let u = 1.0 - t;
+            let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            out.push(P2 {
+                x: w0 * c0.x + w1 * c1.x + w2 * c2.x + w3 * c3.x,
+                y: w0 * c0.y + w1 * c1.y + w2 * c2.y + w3 * c3.y,
+            });
         }
     }
     out

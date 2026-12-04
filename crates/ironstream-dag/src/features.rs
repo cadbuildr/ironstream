@@ -1518,3 +1518,88 @@ pub fn lumps(solid: &Solid) -> Vec<Solid> {
     }
     outs.into_iter().map(Solid::from_mesh).collect()
 }
+
+// ===================================================================
+// Sheets
+// ===================================================================
+
+/// Thicken an open sheet: its vertices moved `a` and `b` along their normals
+/// (a < b) bound the solid, joined by walls along the sheet's open edges.
+pub fn thicken_sheet(sheet: &TriMesh, a: f64, b: f64) -> Solid {
+    let scale = scale_of(sheet);
+    let m = sheet.welded(1e-7 * scale);
+    let mut vn = vec![Pnt::new(0.0, 0.0, 0.0); m.verts.len()];
+    for tr in &m.tris {
+        let (p0, p1, p2) = (m.verts[tr[0]], m.verts[tr[1]], m.verts[tr[2]]);
+        // angle-weighted vertex normals keep creases square
+        let n = unit((p1 - p0).cross(p2 - p0));
+        for (k, &vi) in tr.iter().enumerate() {
+            let (o, u, w) = (
+                m.verts[vi],
+                m.verts[tr[(k + 1) % 3]],
+                m.verts[tr[(k + 2) % 3]],
+            );
+            let ang = unit(u - o).dot(unit(w - o)).clamp(-1.0, 1.0).acos();
+            vn[vi] = vn[vi] + n * ang;
+        }
+    }
+    let vn: Vec<Pnt> = vn.into_iter().map(unit).collect();
+    let lo: Vec<Pnt> = m.verts.iter().zip(&vn).map(|(v, n)| *v + *n * a).collect();
+    let hi: Vec<Pnt> = m.verts.iter().zip(&vn).map(|(v, n)| *v + *n * b).collect();
+    let mut out = TriMesh::new();
+    for tr in &m.tris {
+        out.push_triangle(hi[tr[0]], hi[tr[1]], hi[tr[2]]);
+        out.push_triangle(lo[tr[0]], lo[tr[2]], lo[tr[1]]);
+    }
+    let mut count: HashMap<(usize, usize), i32> = HashMap::new();
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            *count.entry((x.min(y), x.max(y))).or_insert(0) += 1;
+        }
+    }
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            if count[&(x.min(y), x.max(y))] == 1 {
+                out.push_triangle(hi[y], hi[x], lo[x]);
+                out.push_triangle(hi[y], lo[x], lo[y]);
+            }
+        }
+    }
+    solid_from_tris(out)
+}
+
+/// A sheet joining equal-length point rows (`closed`: each row is a loop).
+pub fn sheet_from_rows(rows: &[Vec<Pnt>], closed: bool) -> TriMesh {
+    let mut m = TriMesh::new();
+    for w in rows.windows(2) {
+        let (r0, r1) = (&w[0], &w[1]);
+        let n = r0.len().min(r1.len());
+        let segs = if closed { n } else { n.saturating_sub(1) };
+        for i in 0..segs {
+            let j = (i + 1) % n;
+            m.push_triangle(r0[i], r0[j], r1[j]);
+            m.push_triangle(r0[i], r1[j], r1[i]);
+        }
+    }
+    m
+}
+
+/// Resample a polyline to `n` points evenly spaced by arc length.
+pub fn resample_polyline(pts: &[Pnt], n: usize) -> Vec<Pnt> {
+    let mut acc = vec![0.0];
+    for w in pts.windows(2) {
+        acc.push(acc.last().unwrap() + (w[1] - w[0]).norm());
+    }
+    let total = *acc.last().unwrap();
+    (0..n)
+        .map(|i| {
+            let s = total * i as f64 / (n - 1).max(1) as f64;
+            let k = acc.partition_point(|&x| x < s).clamp(1, pts.len() - 1);
+            let (s0, s1) = (acc[k - 1], acc[k]);
+            let f = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+            pts[k - 1] + (pts[k] - pts[k - 1]) * f
+        })
+        .collect()
+}

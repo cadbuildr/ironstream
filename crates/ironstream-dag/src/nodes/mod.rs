@@ -185,7 +185,24 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
         t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
         "Stitch" => op_stitch(state, id, node),
-        "Thicken" => op_thicken(state, id, node),
+        "Thicken" => {
+            if !edits::op_thicken(state, id, node) {
+                op_thicken(state, id, node)
+            }
+        }
+        "ExtrudedSurface" | "RevolvedSurface" | "RuledSurface" | "PlanarSurface" => {
+            edits::op_surface(state, type_name, id, node)
+        }
+        "Spline" => {
+            let pts: Vec<P2> = dep_ids(&node.deps, "points")
+                .iter()
+                .filter_map(|p| state.points2d.get(p).copied())
+                .collect();
+            if pts.len() >= 2 {
+                let pts = interpolate_spline(&pts, 16);
+                state.curves.insert(id.to_string(), Curve2::Poly { pts });
+            }
+        }
         "SheetMetalBaseFlange" => op_sm_base_flange(state, id, node),
         "SheetMetalToSolid" => op_sm_to_solid(state, id, node),
         "SheetMetalEdgeFlange" => op_sm_edge_flange(state, id, node),
@@ -210,7 +227,28 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "AssemblyRoot" | "Assembly" => { /* components already registered as parts */ }
 
         // ---- pure metadata / not geometry-bearing -----------------------
-        "Material" | "SketchOrigin" | "Color" | "BoundingBox" => {}
+        "BoundingBox" => {
+            if let Some(op) = dep_id(&node.deps, "shape").and_then(|s| state.operations.get(&s)) {
+                let b = op.solid.bbox();
+                if !b.is_empty() {
+                    let solid = make_box(
+                        Pnt::new(b.min[0], b.min[1], b.min[2]),
+                        b.max[0] - b.min[0],
+                        b.max[1] - b.min[1],
+                        b.max[2] - b.min[2],
+                    );
+                    state.operations.insert(
+                        id.to_string(),
+                        OpResult {
+                            solid,
+                            cut: false,
+                            shape: OpShape::Other,
+                        },
+                    );
+                }
+            }
+        }
+        "Material" | "SketchOrigin" | "Color" => {}
 
         other => {
             // foundation convenience nodes (@expand) carry a `result` dep
@@ -555,11 +593,18 @@ fn op_lathe(state: &mut State, id: &str, node: &DagNode) {
     // that produces a valid solid when revolved.
     let profile_pts = clip_profile_to_axis(&loop_pts, &axis);
     let wire = make_polygon(&profile_pts);
-    let mut solid = make_revol(&wire, axis, 2.0 * PI, state.mesh_params);
+    let angle = state
+        .resolve_num(&dep_id(&node.deps, "angle"))
+        .filter(|a| a.abs() > 1e-9 && a.abs() < 360.0 - 1e-9)
+        .map(f64::to_radians);
+    let mut solid = make_revol(&wire, axis, angle.unwrap_or(2.0 * PI), state.mesh_params);
     add_revolve_hints(&mut solid, &profile_pts, &axis);
-    let shape = OpShape::Revolve {
-        profile: profile_pts,
-        axis,
+    let shape = match angle {
+        None => OpShape::Revolve {
+            profile: profile_pts,
+            axis,
+        },
+        Some(_) => OpShape::Other,
     };
     state
         .operations
@@ -792,6 +837,10 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             vec![rotation(o, a, ang).then(&Trsf::translation(tr))]
         }
     };
+    // the pattern's points and axes are part-local: conjugate by the part frame
+    let f = edits::part_trsf(state, id);
+    let fi = instance::inverse(&f);
+    let ts: Vec<Trsf> = ts.iter().map(|t| fi.then(t).then(&f)).collect();
     let copies: Vec<Solid> = ts.iter().map(|t| seed.solid.transformed(t)).collect();
     let solid = if copies.len() == 1 {
         copies.into_iter().next().unwrap()
@@ -967,25 +1016,60 @@ fn op_torus(state: &mut State, id: &str, node: &DagNode) {
 }
 
 fn op_mirror(state: &mut State, id: &str, node: &DagNode) {
-    // Mirror a referenced operation across the YZ plane of its sketch (default
-    // X mirror). Adds the mirrored copy as a new additive operation.
+    // Reflect the input across a plane: the `plane` node's frame, else the
+    // part frame's XY / YZ / XZ (`plane_name`, default XY).
     let src = dep_id(&node.deps, "operation")
         .or_else(|| dep_id(&node.deps, "shape"))
         .and_then(|s| state.operations.get(&s).cloned());
-    if let Some(op) = src {
-        let m = Trsf::scale_xyz(-1.0, 1.0, 1.0);
-        let solid = transform(&op.solid, &m);
-        state.operations.insert(
-            id.to_string(),
-            OpResult {
-                solid,
-                cut: op.cut,
-                shape: OpShape::Other,
-            },
-        );
-    } else if !state.unsupported.iter().any(|u| u == "Mirror") {
-        state.unsupported.push("Mirror".to_string());
+    let Some(op) = src else {
+        if !state.unsupported.iter().any(|u| u == "Mirror") {
+            state.unsupported.push("Mirror".to_string());
+        }
+        return;
+    };
+    let (o, n) = match dep_id(&node.deps, "plane").and_then(|p| state.planes.get(&p).copied()) {
+        Some(t) => (
+            t.apply_point(Pnt::origin()),
+            t.apply_vector(Pnt::new(0.0, 0.0, 1.0)),
+        ),
+        None => {
+            let f = edits::part_trsf(state, id);
+            let name = dep_id(&node.deps, "plane_name")
+                .and_then(|s| state.strings.get(&s).cloned())
+                .unwrap_or_else(|| "XY".into())
+                .to_ascii_uppercase();
+            let n = match name.as_str() {
+                "YZ" => Pnt::new(1.0, 0.0, 0.0),
+                "XZ" => Pnt::new(0.0, 1.0, 0.0),
+                _ => Pnt::new(0.0, 0.0, 1.0),
+            };
+            (f.apply_point(Pnt::origin()), f.apply_vector(n))
+        }
+    };
+    let n = n.normalized();
+    // x' = x - 2 n (n.(x - o))
+    let mut m = [[0.0; 3]; 3];
+    let nv = [n.x, n.y, n.z];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, c) in row.iter_mut().enumerate() {
+            *c = if i == j { 1.0 } else { 0.0 } - 2.0 * nv[i] * nv[j];
+        }
     }
+    let k = 2.0 * n.dot(o);
+    let refl = Trsf {
+        m,
+        t: [k * n.x, k * n.y, k * n.z],
+    };
+    let mut mesh = op.solid.mesh().transformed(&refl);
+    mesh.flip();
+    state.operations.insert(
+        id.to_string(),
+        OpResult {
+            solid: Solid::from_mesh(mesh),
+            cut: op.cut,
+            shape: OpShape::Other,
+        },
+    );
 }
 
 fn op_scale(state: &mut State, id: &str, node: &DagNode) {
@@ -994,7 +1078,12 @@ fn op_scale(state: &mut State, id: &str, node: &DagNode) {
         .or_else(|| dep_id(&node.deps, "shape"))
         .and_then(|s| state.operations.get(&s).cloned());
     if let Some(op) = src {
-        let solid = transform(&op.solid, &Trsf::scale_uniform(f));
+        // about the part frame's origin
+        let fr = edits::part_trsf(state, id);
+        let t = instance::inverse(&fr)
+            .then(&Trsf::scale_uniform(f.abs().max(1e-9)))
+            .then(&fr);
+        let solid = transform(&op.solid, &t);
         state.operations.insert(
             id.to_string(),
             OpResult {
@@ -1109,7 +1198,70 @@ fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
 /// its local loft direction keeping vertex 0 (so vertex j pairs with vertex j
 /// along a curling spine such as a helix), and the result is flipped outward
 /// by signed volume. Mirrors castiron's `loft_solid`.
+/// Dense sections of a smooth (non-ruled) loft: each matched point runs on
+/// the curve through its sections, uniformly parameterised (OCCT
+/// ThruSections): the polynomial through them for up to four sections, a
+/// natural cubic spline beyond.
+fn smooth_sections(secs: &[Vec<Pnt>], per_span: usize) -> Vec<Vec<Pnt>> {
+    let k = secs.len();
+    let n = secs[0].len();
+    let samples = (k - 1) * per_span;
+    let ts: Vec<f64> = (0..=samples).map(|i| i as f64 / samples as f64).collect();
+    let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
+    // per point index: the curve through its k positions, evaluated at ts
+    let mut out = vec![Vec::with_capacity(n); ts.len()];
+    for j in 0..n {
+        let ys: Vec<Pnt> = secs.iter().map(|s| s[j]).collect();
+        let eval: Box<dyn Fn(f64) -> Pnt> = if k <= 4 {
+            let knots = knots.clone();
+            Box::new(move |t: f64| {
+                let mut p = Pnt::origin();
+                for a in 0..k {
+                    let mut l = 1.0;
+                    for b in 0..k {
+                        if a != b {
+                            l *= (t - knots[b]) / (knots[a] - knots[b]);
+                        }
+                    }
+                    p = p + ys[a] * l;
+                }
+                p
+            })
+        } else {
+            // natural cubic spline, uniform spacing h
+            let h = 1.0 / (k - 1) as f64;
+            let mut m = vec![Pnt::origin(); k]; // second derivatives
+            let (mut c, mut d) = (vec![0.0; k], vec![Pnt::origin(); k]);
+            for i in 1..k - 1 {
+                let rhs = (ys[i + 1] - ys[i] * 2.0 + ys[i - 1]) * (6.0 / (h * h));
+                let denom = 4.0 - c[i - 1];
+                c[i] = 1.0 / denom;
+                d[i] = (rhs - d[i - 1]) * (1.0 / denom);
+            }
+            for i in (1..k - 1).rev() {
+                m[i] = d[i] - m[i + 1] * c[i];
+            }
+            Box::new(move |t: f64| {
+                let i = ((t / h).floor() as usize).min(k - 2);
+                let (a, b) = (i as f64 * h, (i + 1) as f64 * h);
+                let (u, v) = ((b - t) / h, (t - a) / h);
+                ys[i] * u
+                    + ys[i + 1] * v
+                    + (m[i] * (u * u * u - u) + m[i + 1] * (v * v * v - v)) * (h * h / 6.0)
+            })
+        };
+        for (r, &t) in out.iter_mut().zip(&ts) {
+            r.push(eval(t));
+        }
+    }
+    out
+}
+
 fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
+    loft_sections_smooth(sections, false)
+}
+
+fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
     let secs: Vec<&Vec<Pnt>> = sections.iter().filter(|s| s.len() >= 3).collect();
     if secs.len() < 2 {
         return Solid::empty();
@@ -1151,6 +1303,12 @@ fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
             }
         })
         .collect();
+    let secs = if smooth && k >= 3 {
+        smooth_sections(&secs, 16)
+    } else {
+        secs
+    };
+    let k = secs.len();
     let mut m = TriMesh::new();
     for w in secs.windows(2) {
         let (s0, s1) = (&w[0], &w[1]);
@@ -1218,7 +1376,38 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
     }
-    let solid = loft_sections(&sections);
+    let ruled = state.resolve_bool(&dep_id(&node.deps, "ruled"));
+    let solid = loft_sections_smooth(&sections, !ruled);
+    if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
+        // the open lateral sheet: the closed loft without its two caps
+        let mesh = solid.mesh();
+        let ends: Vec<(Pnt, Pnt)> = [&sections[0], &sections[sections.len() - 1]]
+            .iter()
+            .map(|s| {
+                let c = s.iter().fold(Pnt::origin(), |a, p| a + *p) * (1.0 / s.len() as f64);
+                (c, newell(s).normalized())
+            })
+            .collect();
+        let mut sheet = TriMesh::new();
+        for t in &mesh.tris {
+            let p = [mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]];
+            let on_cap = ends
+                .iter()
+                .any(|(c, n)| p.iter().all(|q| (*q - *c).dot(*n).abs() < 1e-7));
+            if !on_cap {
+                sheet.push_triangle(p[0], p[1], p[2]);
+            }
+        }
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid,
+                cut: is_cut,
+                shape: OpShape::Sheet(sheet),
+            },
+        );
+        return;
+    }
     state.operations.insert(
         id.to_string(),
         OpResult {
@@ -2174,25 +2363,26 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
             ));
         }
     }
-    // Edits split the operation list: an op with `OpShape::Body` replaces the
-    // running body, an `OpShape::Modify` edits it; the plain runs between are
-    // batched.
+    // An `OpShape::Edit` op takes its input's place in the pending run (or
+    // is a feature of its own); an `OpShape::Modify` op edits the body built
+    // so far. The plain runs between modifiers are batched.
     let mut body = Solid::empty();
-    let mut run: Vec<OpResult> = Vec::new();
+    let mut run: Vec<(String, OpResult)> = Vec::new();
     for oid in &op_ids {
         let Some(op) = state.operations.get(oid).cloned() else {
             continue;
         };
         match &op.shape {
-            OpShape::Body => {
-                run.clear();
-                body = op.solid;
-            }
+            OpShape::Edit(input) => match run.iter().position(|(o, _)| o == input) {
+                Some(k) => run[k] = (oid.clone(), op),
+                None => run.push((oid.clone(), op)),
+            },
             OpShape::Modify(m) => {
-                body = apply_run(body, std::mem::take(&mut run), state.mesh_params);
+                let ops = std::mem::take(&mut run).into_iter().map(|x| x.1).collect();
+                body = apply_run(body, ops, state.mesh_params);
                 body = (m.0)(&body);
             }
-            _ => run.push(op),
+            _ => run.push((oid.clone(), op)),
         }
         if std::env::var("ISDAG_DEBUG").is_ok() {
             eprintln!(
@@ -2202,7 +2392,11 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
             );
         }
     }
-    let body = apply_run(body, run, state.mesh_params);
+    let body = apply_run(
+        body,
+        run.into_iter().map(|x| x.1).collect(),
+        state.mesh_params,
+    );
     // No part-frame transform here: every sketch plane already chains through
     // `top_frame` up to the (assembly-positioned) part frame, so operation
     // solids are world-placed. Applying the part frame again put assembly
@@ -2232,6 +2426,22 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     state.part_order.push(id.to_string());
 }
 
+/// Whether two solids are the same geometry (equal bounds and volume).
+fn same_solid(a: &Solid, b: &Solid) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let (ba, bb) = (a.bbox(), b.bbox());
+    let span = (0..3)
+        .map(|k| ba.max[k] - ba.min[k])
+        .fold(0.0, f64::max)
+        .max(1e-9);
+    (0..3).all(|k| {
+        (ba.min[k] - bb.min[k]).abs() < 1e-9 * span && (ba.max[k] - bb.max[k]).abs() < 1e-9 * span
+    }) && (a.volume() - b.volume()).abs() < 1e-9 * a.volume().abs().max(1e-12)
+        && a.mesh().tris.len() == b.mesh().tris.len()
+}
+
 /// Combine a run of plain operations into `body`: each stretch of
 /// consecutive same-direction operations becomes ONE boolean (as castiron
 /// does): A op (B u C) equals the sequential form, the union of disjoint tools
@@ -2249,8 +2459,22 @@ fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams) -> Solid {
         let mut j = i;
         let mut tools: Vec<Solid> = Vec::new();
         while j < ops.len() && ops[j].cut == is_cut {
-            tools.push(ops[j].solid.clone());
+            // a tool identical to one already in the run (a mirror of a
+            // symmetric feature) adds nothing, and the mesh union of two
+            // coincident solids is degenerate
+            let s = &ops[j].solid;
+            if !tools
+                .iter()
+                .chain(std::iter::once(&body))
+                .any(|t| same_solid(t, s))
+            {
+                tools.push(s.clone());
+            }
             j += 1;
+        }
+        if tools.is_empty() {
+            i = j;
+            continue;
         }
         let tool = if tools.len() == 1 {
             tools.pop().unwrap()

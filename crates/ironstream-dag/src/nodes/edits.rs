@@ -138,11 +138,14 @@ fn rule_for(state: &State, id: &str, node: &DagNode, key: &str) -> Rule {
         .unwrap_or(Rule::All)
 }
 
-fn input_op(state: &State, node: &DagNode) -> Option<OpResult> {
+fn input_id(node: &DagNode) -> Option<String> {
     ["solid", "body", "shape", "operation"]
         .iter()
         .find_map(|k| dep_id(&node.deps, k))
-        .and_then(|s| state.operations.get(&s).cloned())
+}
+
+fn input_op(state: &State, node: &DagNode) -> Option<OpResult> {
+    input_id(node).and_then(|s| state.operations.get(&s).cloned())
 }
 
 /// Record an edit: applied now to the `solid` input when there is one (its
@@ -162,11 +165,7 @@ where
                 OpResult {
                     solid,
                     cut: base.cut,
-                    shape: if base.cut {
-                        OpShape::Other
-                    } else {
-                        OpShape::Body
-                    },
+                    shape: OpShape::Edit(input_id(node).unwrap_or_default()),
                 }
             }
             None => {
@@ -251,11 +250,7 @@ pub fn op_shell(state: &mut State, id: &str, node: &DagNode) -> bool {
         OpResult {
             solid,
             cut: is_cut,
-            shape: if is_cut {
-                OpShape::Other
-            } else {
-                OpShape::Body
-            },
+            shape: OpShape::Edit(input_id(node).unwrap_or_default()),
         },
     );
     true
@@ -460,4 +455,181 @@ pub fn op_select_bodies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             }))),
         },
     );
+}
+
+fn sheet_op(state: &mut State, id: &str, sheet: TriMesh) {
+    if sheet.tris.is_empty() {
+        state.error(format!("surface #{id}: empty"));
+        return;
+    }
+    state.operations.insert(
+        id.to_string(),
+        OpResult {
+            solid: Solid::from_mesh(sheet.clone()),
+            cut: false,
+            shape: OpShape::Sheet(sheet),
+        },
+    );
+}
+
+fn sketch_plane(state: &State, node: &DagNode, key: &str) -> Trsf {
+    dep_id(&node.deps, key)
+        .and_then(|s| state.sketches.get(&s))
+        .and_then(|si| si.plane_id.as_ref())
+        .and_then(|p| state.planes.get(p).copied())
+        .unwrap_or_else(Trsf::identity)
+}
+
+/// ExtrudedSurface / RevolvedSurface / RuledSurface / PlanarSurface: open
+/// sheets (Thicken makes them solid).
+pub fn op_surface(state: &mut State, ty: &str, id: &str, node: &DagNode) {
+    use super::geom_helpers::{resolve_open_curve, resolve_shape_loop};
+    let plane = sketch_plane(state, node, "sketch");
+    let open = |state: &State, key: &str, plane: &Trsf| {
+        dep_id(&node.deps, key).and_then(|s| {
+            resolve_open_curve(state, &s, plane).or_else(|| {
+                resolve_shape_loop(state, &s, plane).map(|mut l| {
+                    l.push(l[0]);
+                    l
+                })
+            })
+        })
+    };
+    let sheet = match ty {
+        "ExtrudedSurface" => {
+            let Some(c) = open(state, "shape", &plane) else {
+                state.error(format!("{ty}#{id}: shape unresolved"));
+                return;
+            };
+            let d = num(state, node, "distance").unwrap_or(0.0);
+            let v = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized() * d;
+            let top: Vec<Pnt> = c.iter().map(|p| *p + v).collect();
+            features::sheet_from_rows(&[c, top], false)
+        }
+        "RevolvedSurface" => {
+            let Some(c) = open(state, "shape", &plane) else {
+                state.error(format!("{ty}#{id}: shape unresolved"));
+                return;
+            };
+            let Some((p1, p2)) =
+                dep_id(&node.deps, "axis").and_then(|a| state.axes.get(&a).cloned())
+            else {
+                state.error(format!("{ty}#{id}: no axis"));
+                return;
+            };
+            let (Some(a), Some(b)) = (
+                state.world_point(&p1, &plane),
+                state.world_point(&p2, &plane),
+            ) else {
+                return;
+            };
+            let ang = num(state, node, "angle").unwrap_or(360.0).to_radians();
+            let full = (ang.abs() - 2.0 * std::f64::consts::PI).abs() < 1e-9;
+            let n = ((64.0 * ang.abs() / (2.0 * std::f64::consts::PI)).ceil() as usize).max(4);
+            let ax = Ax1::new(a, (b - a).normalized());
+            let rows: Vec<Vec<Pnt>> = (0..=n)
+                .map(|i| {
+                    let t = Trsf::rotation(ax, ang * i as f64 / n as f64);
+                    c.iter().map(|p| t.apply_point(*p)).collect()
+                })
+                .collect();
+            let rows = if full { rows[..n].to_vec() } else { rows };
+            // rows run around the axis: join consecutive rows as columns
+            let cols: Vec<Vec<Pnt>> = (0..c.len())
+                .map(|j| rows.iter().map(|r| r[j]).collect())
+                .collect();
+            features::sheet_from_rows(&cols, full)
+        }
+        "RuledSurface" => {
+            let pa = sketch_plane(state, node, "start_sketch");
+            let pb = sketch_plane(state, node, "end_sketch");
+            let (Some(a), Some(b)) = (open(state, "start", &pa), open(state, "end", &pb)) else {
+                state.error(format!("{ty}#{id}: sections unresolved"));
+                return;
+            };
+            let n = a.len().max(b.len()).max(32);
+            let (a, b) = (
+                features::resample_polyline(&a, n),
+                features::resample_polyline(&b, n),
+            );
+            {
+                // OCCT thickens a ruled surface along the other normal.
+                // intermediate rows: the strip between two curves is a
+                // ruled (often twisted) surface, not one row of triangles
+                let rows: Vec<Vec<Pnt>> = (0..=8)
+                    .map(|k| {
+                        let t = k as f64 / 8.0;
+                        b.iter()
+                            .zip(&a)
+                            .map(|(p, q)| {
+                                Pnt::new(
+                                    p.x + (q.x - p.x) * t,
+                                    p.y + (q.y - p.y) * t,
+                                    p.z + (q.z - p.z) * t,
+                                )
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let mut m = features::sheet_from_rows(&rows, false);
+                m.flip();
+                m
+            }
+        }
+        "PlanarSurface" => {
+            let Some(l) =
+                dep_id(&node.deps, "shape").and_then(|s| resolve_shape_loop(state, &s, &plane))
+            else {
+                state.error(format!("{ty}#{id}: shape unresolved"));
+                return;
+            };
+            let mut m = TriMesh::new();
+            let n = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0));
+            for t in Face::new(make_polygon(&l)).triangulate() {
+                if (t[1] - t[0]).cross(t[2] - t[0]).dot(n) >= 0.0 {
+                    m.push_triangle(t[0], t[1], t[2]);
+                } else {
+                    m.push_triangle(t[0], t[2], t[1]);
+                }
+            }
+            m
+        }
+        _ => return,
+    };
+    sheet_op(state, id, sheet);
+}
+
+/// Thicken an open sheet (one side along its normals, or `thickness` on each
+/// side); a closed solid passes through.
+pub fn op_thicken(state: &mut State, id: &str, node: &DagNode) -> bool {
+    let Some(src) = ["surface", "shape", "solid"]
+        .iter()
+        .find_map(|k| dep_id(&node.deps, k))
+        .and_then(|s| state.operations.get(&s).cloned())
+    else {
+        return false;
+    };
+    let OpShape::Sheet(sheet) = &src.shape else {
+        return false;
+    };
+    let t = num(state, node, "thickness").unwrap_or(1.0);
+    let both = state.resolve_bool(&dep_id(&node.deps, "both_sides"));
+    let (a, b) = if both {
+        (-t.abs(), t.abs())
+    } else if t >= 0.0 {
+        (0.0, t)
+    } else {
+        (t, 0.0)
+    };
+    let solid = features::thicken_sheet(sheet, a, b);
+    let cut = state.resolve_bool(&dep_id(&node.deps, "cut"));
+    state.operations.insert(
+        id.to_string(),
+        OpResult {
+            solid,
+            cut,
+            shape: OpShape::Other,
+        },
+    );
+    true
 }
