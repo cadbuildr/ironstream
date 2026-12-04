@@ -1478,6 +1478,30 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
             }
         })
         .collect();
+    // start each section at the index that best matches the one before
+    // (relative to the centres), so differently built loops don't twist
+    let mut secs = secs;
+    for i in 1..k {
+        let (prev, cur) = (&secs[i - 1], &secs[i]);
+        let (cp, cc) = (cents[i - 1], cents[i]);
+        let best = (0..n)
+            .min_by(|&a, &b| {
+                let cost = |sh: usize| -> f64 {
+                    (0..n)
+                        .map(|j| {
+                            let v = (cur[(j + sh) % n] - cc) - (prev[j] - cp);
+                            v.dot(v)
+                        })
+                        .sum()
+                };
+                cost(a).total_cmp(&cost(b))
+            })
+            .unwrap_or(0);
+        if best != 0 {
+            let r: Vec<Pnt> = (0..n).map(|j| secs[i][(j + best) % n]).collect();
+            secs[i] = r;
+        }
+    }
     let secs = if smooth && k >= 3 {
         smooth_sections(&secs, 16)
     } else {
