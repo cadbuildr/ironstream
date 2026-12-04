@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 
 // ---------------------------------------------------------------------------
@@ -89,6 +89,10 @@ struct PoolShared {
     idle_event: Event,
     /// Per-thread BVH mutexes (BVHThread::myMutex), held while building.
     bvh_mutexes: Vec<Mutex<()>>,
+    /// Workers between dequeuing an entity and finishing its build; changed
+    /// only under `to_build_list`'s lock so "list empty and nobody busy"
+    /// (the idle condition) is read atomically.
+    busy: AtomicUsize,
     /// Local stand-in for Message::DefaultMessenger()->SendFail.
     fail_messages: Mutex<Vec<String>>,
 }
@@ -117,6 +121,7 @@ impl SelectMgrBvhThreadPool {
                 wake_event: Event::new(false),
                 idle_event: Event::new(true),
                 bvh_mutexes,
+                busy: AtomicUsize::new(0),
                 fail_messages: Mutex::new(Vec::new()),
             }),
             handles: Mutex::new(Vec::new()),
@@ -171,8 +176,13 @@ impl SelectMgrBvhThreadPool {
         if !self.is_started.load(Ordering::SeqCst) {
             return;
         }
-        self.shared.to_stop.store(true, Ordering::SeqCst);
-        self.shared.wake_event.set();
+        {
+            // Under the list lock, so a worker that found the list empty
+            // cannot reset the wake event after this set (and sleep forever).
+            let _list = self.shared.to_build_list.lock().unwrap();
+            self.shared.to_stop.store(true, Ordering::SeqCst);
+            self.shared.wake_event.set();
+        }
         let handles: Vec<JoinHandle<()>> =
             std::mem::take(&mut *self.handles.lock().unwrap());
         for h in handles {
@@ -201,16 +211,21 @@ impl Drop for SelectMgrBvhThreadPool {
 fn perform_thread(shared: &Arc<PoolShared>, thread_index: usize) {
     loop {
         shared.wake_event.wait();
-        if shared.to_stop.load(Ordering::SeqCst) {
-            return;
-        }
         let entity = {
             let mut list = shared.to_build_list.lock().unwrap();
+            if shared.to_stop.load(Ordering::SeqCst) {
+                return;
+            }
             match list.pop_front() {
-                Some(e) => e,
+                Some(e) => {
+                    shared.busy.fetch_add(1, Ordering::SeqCst);
+                    e
+                }
                 None => {
                     shared.wake_event.reset();
-                    shared.idle_event.set();
+                    if shared.busy.load(Ordering::SeqCst) == 0 {
+                        shared.idle_event.set();
+                    }
                     continue;
                 }
             }
@@ -226,6 +241,13 @@ fn perform_thread(shared: &Arc<PoolShared>, thread_index: usize) {
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "Error: Unknown exception".to_string());
             shared.fail_messages.lock().unwrap().push(msg);
+        }
+        drop(_thread_lock);
+        let list = shared.to_build_list.lock().unwrap();
+        if shared.busy.fetch_sub(1, Ordering::SeqCst) == 1 && list.is_empty() {
+            // The last build finished with nothing queued: the pool is idle
+            // (the other workers may already be asleep on the wake event).
+            shared.idle_event.set();
         }
     }
 }
