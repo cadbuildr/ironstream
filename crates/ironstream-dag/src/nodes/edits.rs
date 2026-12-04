@@ -29,15 +29,15 @@ pub const RULE_KINDS: &[&str] = &[
     "SortByRule",
 ];
 
-fn num(state: &State, node: &DagNode, key: &str) -> Option<f64> {
+pub(super) fn num(state: &State, node: &DagNode, key: &str) -> Option<f64> {
     state.resolve_num(&dep_id(&node.deps, key))
 }
 
-fn string(state: &State, node: &DagNode, key: &str) -> Option<String> {
+pub(super) fn string(state: &State, node: &DagNode, key: &str) -> Option<String> {
     dep_id(&node.deps, key).and_then(|s| state.strings.get(&s).cloned())
 }
 
-fn point(state: &State, node: &DagNode, key: &str) -> Option<Pnt> {
+pub(super) fn point(state: &State, node: &DagNode, key: &str) -> Option<Pnt> {
     dep_id(&node.deps, key).and_then(|p| state.points3d.get(&p).copied())
 }
 
@@ -131,27 +131,27 @@ pub fn part_trsf(state: &State, id: &str) -> Trsf {
 }
 
 /// The world-placed rule a consumer's `key` dep names (`All` when absent).
-fn rule_for(state: &State, id: &str, node: &DagNode, key: &str) -> Rule {
+pub(super) fn rule_for(state: &State, id: &str, node: &DagNode, key: &str) -> Rule {
     dep_id(&node.deps, key)
         .and_then(|r| state.rules.get(&r))
         .map(|r| r.placed(&part_trsf(state, id)))
         .unwrap_or(Rule::All)
 }
 
-fn input_id(node: &DagNode) -> Option<String> {
+pub(super) fn input_id(node: &DagNode) -> Option<String> {
     ["solid", "body", "shape", "operation"]
         .iter()
         .find_map(|k| dep_id(&node.deps, k))
 }
 
-fn input_op(state: &State, node: &DagNode) -> Option<OpResult> {
+pub(super) fn input_op(state: &State, node: &DagNode) -> Option<OpResult> {
     input_id(node).and_then(|s| state.operations.get(&s).cloned())
 }
 
 /// Record an edit: applied now to the `solid` input when there is one (its
 /// result replaces the running body, or stays a cut tool), else deferred as a
 /// modifier of the part's running body.
-fn emit<F>(state: &mut State, id: &str, node: &DagNode, f: F)
+pub(super) fn emit<F>(state: &mut State, id: &str, node: &DagNode, f: F)
 where
     F: Fn(&Solid) -> Solid + Send + Sync + 'static,
 {
@@ -347,7 +347,14 @@ pub fn op_face_edit(state: &mut State, ty: &str, id: &str, node: &DagNode) {
 
 /// Tilt the faces parallel to `pull` (or the finder's faces) by `ang` about
 /// their line on the neutral plane, so the body narrows along `pull`.
-fn draft(s: &Solid, rule: &Rule, finder: bool, origin: Pnt, pull: Pnt, ang: f64) -> Solid {
+pub(super) fn draft(
+    s: &Solid,
+    rule: &Rule,
+    finder: bool,
+    origin: Pnt,
+    pull: Pnt,
+    ang: f64,
+) -> Solid {
     let faces = features::find_faces(s);
     let picked: Vec<usize> = if finder {
         features::select_faces(&faces, rule)
