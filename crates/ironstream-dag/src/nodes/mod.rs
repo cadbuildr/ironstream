@@ -109,7 +109,11 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 .iter()
                 .filter_map(|pid| state.points3d.get(pid).copied())
                 .collect();
-            state.spline3ds.insert(id.to_string(), pts);
+            // a straight 2-point path still needs sections for twist
+            let per = if pts.len() <= 2 { 32 } else { 16 };
+            state
+                .spline3ds
+                .insert(id.to_string(), interpolate_spline3(&pts, per));
         }
         "Polygon" | "CustomClosedShape" | "Rectangle" | "Square" | "Hexagon" | "RegularPolygon"
         | "Triangle" | "Trapezoid" | "CustomOpenShape" => {

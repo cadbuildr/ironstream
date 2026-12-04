@@ -575,3 +575,71 @@ pub fn clip_profile_to_axis(pts: &[Pnt], axis: &Ax1) -> Vec<Pnt> {
     }
     out
 }
+
+/// `interpolate_spline` in 3D: a C2 cubic through `pts` (chord-length
+/// parameters, not-a-knot ends from 4 points), `per_span` samples per span.
+pub fn interpolate_spline3(pts: &[Pnt], per_span: usize) -> Vec<Pnt> {
+    let mut p: Vec<Pnt> = Vec::new();
+    for q in pts {
+        if p.last().is_none_or(|l: &Pnt| (*q - *l).norm() > 1e-9) {
+            p.push(*q);
+        }
+    }
+    let n = p.len().saturating_sub(1);
+    if n < 1 {
+        return p;
+    }
+    let h: Vec<f64> = (0..n).map(|i| (p[i + 1] - p[i]).norm()).collect();
+    let d = |i: usize| (p[i + 1] - p[i]) * (1.0 / h[i]);
+    let z = Pnt::new(0.0, 0.0, 0.0);
+    let (mut a, mut b, mut c) = (vec![0.0; n + 1], vec![2.0; n + 1], vec![0.0; n + 1]);
+    let mut r = vec![z; n + 1];
+    c[0] = 1.0;
+    r[0] = d(0) * 3.0;
+    for i in 1..n {
+        a[i] = h[i];
+        b[i] = 2.0 * (h[i - 1] + h[i]);
+        c[i] = h[i - 1];
+        r[i] = (d(i - 1) * h[i] + d(i) * h[i - 1]) * 3.0;
+    }
+    a[n] = 1.0;
+    r[n] = d(n - 1) * 3.0;
+    if n >= 3 {
+        let (h0, h1) = (h[0], h[1]);
+        b[0] = h1;
+        c[0] = h0 + h1;
+        r[0] = (d(0) * ((h0 + 2.0 * (h0 + h1)) * h1) + d(1) * (h0 * h0)) * (1.0 / (h0 + h1));
+        let (g0, g1) = (h[n - 2], h[n - 1]);
+        a[n] = g0 + g1;
+        b[n] = g0;
+        r[n] =
+            (d(n - 2) * (g1 * g1) + d(n - 1) * ((2.0 * (g0 + g1) + g1) * g0)) * (1.0 / (g0 + g1));
+    }
+    for i in 1..=n {
+        let k = a[i] / b[i - 1];
+        b[i] -= k * c[i - 1];
+        r[i] = r[i] - r[i - 1] * k;
+    }
+    let mut m = vec![z; n + 1];
+    m[n] = r[n] * (1.0 / b[n]);
+    for i in (0..n).rev() {
+        m[i] = (r[i] - m[i + 1] * c[i]) * (1.0 / b[i]);
+    }
+    let mut out = vec![p[0]];
+    for i in 0..n {
+        let s = h[i] / 3.0;
+        let (c0, c3) = (p[i], p[i + 1]);
+        let (c1, c2) = (c0 + m[i] * s, c3 - m[i + 1] * s);
+        for k in 1..=per_span {
+            let t = k as f64 / per_span as f64;
+            let u = 1.0 - t;
+            out.push(
+                c0 * (u * u * u)
+                    + c1 * (3.0 * u * u * t)
+                    + c2 * (3.0 * u * t * t)
+                    + c3 * (t * t * t),
+            );
+        }
+    }
+    out
+}
