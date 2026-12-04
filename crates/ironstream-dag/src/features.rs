@@ -117,7 +117,7 @@ fn unit(v: Pnt) -> Pnt {
     }
 }
 
-fn scale_of(mesh: &TriMesh) -> f64 {
+pub fn scale_of(mesh: &TriMesh) -> f64 {
     let b = mesh.bbox();
     if b.is_empty() {
         return 1.0;
@@ -1602,4 +1602,139 @@ pub fn resample_polyline(pts: &[Pnt], n: usize) -> Vec<Pnt> {
             pts[k - 1] + (pts[k] - pts[k - 1]) * f
         })
         .collect()
+}
+
+/// Unit, angle-weighted vertex normals of a welded sheet.
+pub fn vertex_normals(m: &TriMesh) -> Vec<Pnt> {
+    let mut vn = vec![Pnt::new(0.0, 0.0, 0.0); m.verts.len()];
+    for tr in &m.tris {
+        let (p0, p1, p2) = (m.verts[tr[0]], m.verts[tr[1]], m.verts[tr[2]]);
+        let n = unit((p1 - p0).cross(p2 - p0));
+        for (k, &vi) in tr.iter().enumerate() {
+            let (o, u, w) = (
+                m.verts[vi],
+                m.verts[tr[(k + 1) % 3]],
+                m.verts[tr[(k + 2) % 3]],
+            );
+            let ang = unit(u - o).dot(unit(w - o)).clamp(-1.0, 1.0).acos();
+            vn[vi] = vn[vi] + n * ang;
+        }
+    }
+    vn.into_iter().map(unit).collect()
+}
+
+/// A sheet moved `d` along its vertex normals.
+pub fn offset_sheet(sheet: &TriMesh, d: f64) -> TriMesh {
+    let mut m = sheet.welded(1e-7 * scale_of(sheet));
+    let vn = vertex_normals(&m);
+    for (v, n) in m.verts.iter_mut().zip(&vn) {
+        *v = *v + *n * d;
+    }
+    m
+}
+
+/// The open-edge loops of a sheet (welded), each a vertex-index cycle that
+/// follows the sheet's orientation.
+pub fn boundary_loops(m: &TriMesh) -> Vec<Vec<usize>> {
+    let mut count: HashMap<(usize, usize), i32> = HashMap::new();
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            *count.entry((x.min(y), x.max(y))).or_insert(0) += 1;
+        }
+    }
+    let mut next: HashMap<usize, usize> = HashMap::new();
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            if count[&(x.min(y), x.max(y))] == 1 {
+                next.insert(x, y);
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    let mut keys: Vec<usize> = next.keys().copied().collect();
+    keys.sort();
+    let mut seen = std::collections::HashSet::new();
+    for s in keys {
+        if seen.contains(&s) {
+            continue;
+        }
+        let mut lp = vec![s];
+        seen.insert(s);
+        let mut c = s;
+        while let Some(&n) = next.get(&c) {
+            if n == s || !seen.insert(n) {
+                break;
+            }
+            lp.push(n);
+            c = n;
+        }
+        if lp.len() >= 3 {
+            loops.push(lp);
+        }
+    }
+    loops
+}
+
+/// A cap over a closed loop: rings shrinking to the centroid, raised
+/// `h (1 - t^2)` along `n` (t = 1 on the loop): a paraboloid dome for
+/// `h != 0`, flat for 0.
+pub fn dome_cap(lp: &[Pnt], n: Pnt, h: f64, rings: usize) -> TriMesh {
+    let c = lp.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / lp.len() as f64);
+    let mut rows: Vec<Vec<Pnt>> = Vec::new();
+    for k in 0..rings {
+        let t = 1.0 - k as f64 / rings as f64;
+        rows.push(
+            lp.iter()
+                .map(|q| c + (*q - c) * t + n * (h * (1.0 - t * t)))
+                .collect(),
+        );
+    }
+    let mut m = sheet_from_rows(&rows, true);
+    let apex = c + n * h;
+    let last = rows.last().unwrap();
+    for i in 0..last.len() {
+        m.push_triangle(last[i], last[(i + 1) % last.len()], apex);
+    }
+    m
+}
+
+/// Orient a triangle soup consistently across shared edges (per component).
+pub fn orient_consistent(m: &TriMesh) -> TriMesh {
+    let mut m = m.clone();
+    let mut by_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (i, tr) in m.tris.iter().enumerate() {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            by_edge.entry((x.min(y), x.max(y))).or_default().push(i);
+        }
+    }
+    let has =
+        |tr: &[usize; 3], x: usize, y: usize| (0..3).any(|k| tr[k] == x && tr[(k + 1) % 3] == y);
+    let mut done = vec![false; m.tris.len()];
+    for s in 0..m.tris.len() {
+        if done[s] {
+            continue;
+        }
+        done[s] = true;
+        let mut stack = vec![s];
+        while let Some(i) = stack.pop() {
+            let tr = m.tris[i];
+            for k in 0..3 {
+                let (x, y) = (tr[k], tr[(k + 1) % 3]);
+                for &j in &by_edge[&(x.min(y), x.max(y))] {
+                    if done[j] {
+                        continue;
+                    }
+                    done[j] = true;
+                    if has(&m.tris[j], x, y) {
+                        m.tris[j].swap(1, 2);
+                    }
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    m
 }

@@ -633,3 +633,312 @@ pub fn op_thicken(state: &mut State, id: &str, node: &DagNode) -> bool {
     );
     true
 }
+
+// ---- surface tools ----------------------------------------------------
+
+fn sheet_of(state: &State, node: &DagNode, key: &str) -> Option<TriMesh> {
+    let op = dep_id(&node.deps, key).and_then(|s| state.operations.get(&s))?;
+    match &op.shape {
+        OpShape::Sheet(m) => Some(m.clone()),
+        _ => None,
+    }
+}
+
+/// 3D curves (Spline3D, ...) in world space, chained end to start.
+fn chained_curves(state: &State, id: &str, node: &DagNode) -> Vec<Vec<Pnt>> {
+    let t = part_trsf(state, id);
+    let mut cs: Vec<Vec<Pnt>> = dep_ids(&node.deps, "curves")
+        .iter()
+        .filter_map(|c| state.spline3ds.get(c))
+        .map(|c| c.iter().map(|p| t.apply_point(*p)).collect())
+        .collect();
+    for i in 1..cs.len() {
+        let end = *cs[i - 1].last().unwrap();
+        let (a, b) = (cs[i][0], *cs[i].last().unwrap());
+        if (b - end).norm() < (a - end).norm() {
+            cs[i].reverse();
+        }
+        if i == 1 {
+            // the first curve may also run backwards
+            let (a0, b0) = (cs[0][0], *cs[0].last().unwrap());
+            let d = |p: Pnt| {
+                (cs[1][0] - p)
+                    .norm()
+                    .min((*cs[1].last().unwrap() - p).norm())
+            };
+            if d(a0) < d(b0) {
+                cs[0].reverse();
+                let end = *cs[0].last().unwrap();
+                if (cs[1][0] - end).norm() > (*cs[1].last().unwrap() - end).norm() {
+                    cs[1].reverse();
+                }
+            }
+        }
+    }
+    cs
+}
+
+/// Coons patch through four chained boundary curves.
+fn coons(cs: &[Vec<Pnt>], n: usize) -> TriMesh {
+    let r: Vec<Vec<Pnt>> = cs
+        .iter()
+        .map(|c| features::resample_polyline(c, n))
+        .collect();
+    let (bot, right) = (&r[0], &r[1]);
+    let top: Vec<Pnt> = r[2].iter().rev().copied().collect();
+    let left: Vec<Pnt> = r[3].iter().rev().copied().collect();
+    let (p00, p10, p01, p11) = (bot[0], bot[n - 1], top[0], top[n - 1]);
+    let rows: Vec<Vec<Pnt>> = (0..n)
+        .map(|j| {
+            let v = j as f64 / (n - 1) as f64;
+            (0..n)
+                .map(|i| {
+                    let u = i as f64 / (n - 1) as f64;
+                    bot[i] * (1.0 - v) + top[i] * v + left[j] * (1.0 - u) + right[j] * u
+                        - (p00 * ((1.0 - u) * (1.0 - v))
+                            + p10 * (u * (1.0 - v))
+                            + p01 * ((1.0 - u) * v)
+                            + p11 * (u * v))
+                })
+                .collect()
+        })
+        .collect();
+    features::sheet_from_rows(&rows, false)
+}
+
+fn newell(lp: &[Pnt]) -> Pnt {
+    let mut n = Pnt::new(0.0, 0.0, 0.0);
+    for i in 0..lp.len() {
+        let (a, b) = (lp[i], lp[(i + 1) % lp.len()]);
+        n = n + a.cross(b);
+    }
+    n.normalized()
+}
+
+/// FillSurface / BoundarySurface / OffsetSurface / ExtendSurface.
+pub fn op_surface_tool(state: &mut State, ty: &str, id: &str, node: &DagNode) {
+    let sheet = match ty {
+        "OffsetSurface" | "ExtendSurface" => {
+            let Some(src) = sheet_of(state, node, "surface") else {
+                state.error(format!("{ty}#{id}: input is not a surface"));
+                return;
+            };
+            let d = num(state, node, "distance").unwrap_or(0.0);
+            if ty == "OffsetSurface" {
+                features::offset_sheet(&src, d)
+            } else {
+                extend_planar(&src, d).unwrap_or_else(|| {
+                    state.error(format!("{ty}#{id}: only planar sheets are extended"));
+                    src
+                })
+            }
+        }
+        "BoundarySurface" => {
+            let cs = chained_curves(state, id, node);
+            match cs.len() {
+                4 => coons(&cs, 33),
+                2 => {
+                    let n = cs[0].len().max(cs[1].len()).max(33);
+                    let mut b = features::resample_polyline(&cs[1], n);
+                    b.reverse();
+                    features::sheet_from_rows(&[features::resample_polyline(&cs[0], n), b], false)
+                }
+                k => {
+                    state.error(format!("{ty}#{id}: {k} boundary curves"));
+                    return;
+                }
+            }
+        }
+        "FillSurface" => {
+            let Some(m) = fill_surface(state, id, node) else {
+                state.error(format!("{ty}#{id}: no boundary"));
+                return;
+            };
+            m
+        }
+        _ => return,
+    };
+    sheet_op(state, id, sheet);
+}
+
+fn extend_planar(src: &TriMesh, d: f64) -> Option<TriMesh> {
+    let m = src.welded(1e-7 * features::scale_of(src));
+    let loops = features::boundary_loops(&m);
+    let pts: Vec<Vec<Pnt>> = loops
+        .iter()
+        .map(|l| l.iter().map(|&i| m.verts[i]).collect())
+        .collect();
+    let outer = pts.iter().max_by(|a, b| {
+        let area = |l: &Vec<Pnt>| newell_area(l);
+        area(a).total_cmp(&area(b))
+    })?;
+    let n = newell(outer);
+    let o = outer[0];
+    if m.verts
+        .iter()
+        .any(|v| (*v - o).dot(n).abs() > 1e-6 * features::scale_of(src))
+    {
+        return None;
+    }
+    let x = (outer[1] - o).normalized();
+    let y = n.cross(x);
+    let l2: Vec<[f64; 2]> = outer
+        .iter()
+        .map(|p| [(*p - o).dot(x), (*p - o).dot(y)])
+        .collect();
+    let grown = ironstream::geom_offset_wire::offset_closed_wire(&l2, d);
+    let l3: Vec<Pnt> = grown.iter().map(|q| o + x * q[0] + y * q[1]).collect();
+    // keep the sheet's side: compare with the source triangle normals
+    let src_n = {
+        let t = m.tris[0];
+        (m.verts[t[1]] - m.verts[t[0]]).cross(m.verts[t[2]] - m.verts[t[0]])
+    };
+    let mut out = TriMesh::new();
+    for t in Face::new(make_polygon(&l3)).triangulate() {
+        if (t[1] - t[0]).cross(t[2] - t[0]).dot(src_n) >= 0.0 {
+            out.push_triangle(t[0], t[1], t[2]);
+        } else {
+            out.push_triangle(t[0], t[2], t[1]);
+        }
+    }
+    Some(out)
+}
+
+fn newell_area(l: &[Pnt]) -> f64 {
+    let mut n = Pnt::new(0.0, 0.0, 0.0);
+    for i in 0..l.len() {
+        n = n + l[i].cross(l[(i + 1) % l.len()]);
+    }
+    n.norm() / 2.0
+}
+
+/// An N-sided patch over a closed loop: the support sheet's free edges
+/// picked by `edge_finder` (or its only free loop), or chained `curves`.
+/// G1 against the support raises a paraboloid dome continuing the support's
+/// slope; G0 is flat.
+fn fill_surface(state: &State, id: &str, node: &DagNode) -> Option<TriMesh> {
+    let g1 = node
+        .params
+        .get("continuity")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.to_uppercase().ends_with("G1"));
+    if let Some(sup) = sheet_of(state, node, "support") {
+        let m = sup.welded(1e-7 * features::scale_of(&sup));
+        let loops = features::boundary_loops(&m);
+        let rule = rule_for(state, id, node, "edge_finder");
+        let score = |l: &Vec<usize>| {
+            let edges: Vec<features::Edge> = (0..l.len())
+                .map(|k| line_edge(m.verts[l[k]], m.verts[l[(k + 1) % l.len()]]))
+                .collect();
+            features::select_edges(&edges, &rule).len()
+        };
+        let lp = loops.iter().max_by_key(|l| score(l))?;
+        let pts: Vec<Pnt> = lp.iter().map(|&i| m.verts[i]).collect();
+        let mut n = newell(&pts);
+        let c = pts.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / pts.len() as f64);
+        let r = pts.iter().map(|p| (*p - c).norm()).sum::<f64>() / pts.len() as f64;
+        let mut h = 0.0;
+        if g1 {
+            // slope of the support across the rim, from each rim vertex's
+            // interior neighbours
+            let on: std::collections::HashSet<usize> = lp.iter().copied().collect();
+            let (mut sum, mut cnt) = (0.0, 0);
+            for &vi in lp {
+                let q = m.verts[vi];
+                let rin = {
+                    let d = c - q;
+                    (d - n * d.dot(n)).normalized()
+                };
+                for tr in &m.tris {
+                    if !tr.contains(&vi) {
+                        continue;
+                    }
+                    for &w in tr {
+                        if on.contains(&w) {
+                            continue;
+                        }
+                        let dir = q - m.verts[w];
+                        let run = dir.dot(rin);
+                        if run > 1e-9 {
+                            sum += dir.dot(n) / run;
+                            cnt += 1;
+                        }
+                    }
+                }
+            }
+            if cnt > 0 {
+                h = sum / cnt as f64 * r / 2.0;
+            }
+        }
+        if h < 0.0 {
+            n = -n;
+            h = -h;
+        }
+        let mut cap = features::dome_cap(&pts, n, h, 16);
+        let _ = &mut cap;
+        return Some(cap);
+    }
+    let cs = chained_curves(state, id, node);
+    if cs.is_empty() {
+        return None;
+    }
+    let mut pts: Vec<Pnt> = Vec::new();
+    for c in &cs {
+        pts.extend(c.iter().skip(if pts.is_empty() { 0 } else { 1 }));
+    }
+    if pts.len() > 2 && (pts[0] - *pts.last().unwrap()).norm() < 1e-9 {
+        pts.pop();
+    }
+    let n = newell(&pts);
+    Some(features::dome_cap(&pts, n, 0.0, 1))
+}
+
+fn line_edge(a: Pnt, b: Pnt) -> features::Edge {
+    let z = Pnt::new(0.0, 0.0, 0.0);
+    features::Edge {
+        kind: features::EdgeKind::Line,
+        a,
+        b,
+        n1: z,
+        n2: z,
+        t1: z,
+        t2: z,
+        center: z,
+        axis: z,
+        radius: 0.0,
+    }
+}
+
+/// Stitch of open sheets: one closed solid from their welded triangles.
+pub fn op_stitch_sheets(state: &mut State, id: &str, node: &DagNode) -> bool {
+    let ids = dep_ids(&node.deps, "surfaces");
+    let mut all = TriMesh::new();
+    let mut any_sheet = false;
+    for s in &ids {
+        let Some(op) = state.operations.get(s) else {
+            continue;
+        };
+        match &op.shape {
+            OpShape::Sheet(m) => {
+                any_sheet = true;
+                all.extend(m);
+            }
+            _ => all.extend(op.solid.mesh()),
+        }
+    }
+    if !any_sheet || all.tris.is_empty() {
+        return false;
+    }
+    let tol = 1e-6 * features::scale_of(&all);
+    let m = features::orient_consistent(&all.welded(tol));
+    let solid = features::solid_from_tris(m);
+    state.operations.insert(
+        id.to_string(),
+        OpResult {
+            solid,
+            cut: false,
+            shape: OpShape::Other,
+        },
+    );
+    true
+}

@@ -188,7 +188,14 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "Split" => edits::op_split(state, id, node),
         "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
         t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
-        "Stitch" => op_stitch(state, id, node),
+        "Stitch" => {
+            if !edits::op_stitch_sheets(state, id, node) {
+                op_stitch(state, id, node)
+            }
+        }
+        "FillSurface" | "BoundarySurface" | "OffsetSurface" | "ExtendSurface" => {
+            edits::op_surface_tool(state, type_name, id, node)
+        }
         "Thicken" => {
             if !edits::op_thicken(state, id, node) {
                 op_thicken(state, id, node)
