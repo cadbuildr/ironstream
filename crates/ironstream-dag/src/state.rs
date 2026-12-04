@@ -8,14 +8,9 @@
 use ironstream::prelude::*;
 use std::collections::{HashMap, HashSet};
 
-/// A sheet-metal body: the accumulated solid plus the original thickness and
-/// base plane (used by EdgeFlange to compute perpendicular flanges).
-#[derive(Clone, Debug)]
-pub struct SmBody {
-    pub solid: Solid,
-    pub thickness: f64,
-    pub plane: Trsf,
-}
+/// A sheet-metal body and its flange / bend records (see
+/// [`crate::nodes::sheet_metal`]).
+pub use crate::nodes::sheet_metal::{SmBody, SmEdgeRef};
 
 /// A 2D point in some sketch's local plane coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -167,6 +162,8 @@ pub struct State {
     pub owner_frame: HashMap<String, String>,
     /// sheet-metal body id -> accumulated SmBody
     pub sm_bodies: HashMap<String, SmBody>,
+    /// EdgeRef node id -> its reference (line / flange side / finder)
+    pub sm_edge_refs: HashMap<String, SmEdgeRef>,
     /// Instancing plan for this compile (see `instance`).
     pub plan: crate::instance::Plan,
     /// part key -> part-local solid, kept across compiles by `Compiler`.

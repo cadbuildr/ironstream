@@ -9,8 +9,7 @@
 use crate::dag::{dep_id, dep_ids, CompilerInputDag, DagNode};
 use crate::instance::{self, Role};
 use crate::state::{
-    Curve2, Helix, OpResult, OpShape, PartInstance, PartResult, Profile, SketchInfo, SmBody, State,
-    P2,
+    Curve2, Helix, OpResult, OpShape, PartInstance, PartResult, Profile, SketchInfo, State, P2,
 };
 use ironstream::geom::Surface;
 use ironstream::gp::Ax3;
@@ -19,6 +18,7 @@ use std::f64::consts::PI;
 
 mod edits;
 mod geom_helpers;
+pub mod sheet_metal;
 use geom_helpers::*;
 
 /// Dispatch a single node to its handler. Unknown node types are recorded for
@@ -186,17 +186,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
         "Stitch" => op_stitch(state, id, node),
         "Thicken" => op_thicken(state, id, node),
-        "SheetMetalBaseFlange" => op_sm_base_flange(state, id, node),
-        "SheetMetalToSolid" => op_sm_to_solid(state, id, node),
-        "SheetMetalEdgeFlange" => op_sm_edge_flange(state, id, node),
-        "SheetMetalBend"
-        | "SheetMetalContourFlange"
-        | "SheetMetalCornerSeam"
-        | "SheetMetalHem"
-        | "SheetMetalMiterFlange"
-        | "SheetMetalSketchedBend"
-        | "SheetMetalTab"
-        | "Unfold" => op_sm_passthrough(state, id, node),
+        t if sheet_metal::handles(t) => sheet_metal::process(state, t, id, node),
         // no-op construction nodes that produce no geometry
         "FixedTranslationConstraint" | "AssemblyInterface" | "InterfaceGridSpec" => {}
 
@@ -1659,175 +1649,6 @@ fn op_stitch(state: &mut State, id: &str, node: &DagNode) {
             shape: OpShape::Other,
         },
     );
-}
-
-// ===================================================================
-// Sheet-metal operations
-// ===================================================================
-
-fn op_sm_base_flange(state: &mut State, id: &str, node: &DagNode) {
-    let plane = op_plane(state, node);
-    let thickness = state
-        .resolve_num(&dep_id(&node.deps, "thickness"))
-        .unwrap_or(1.0);
-    let direction = dep_id(&node.deps, "direction")
-        .and_then(|d| state.strings.get(&d).cloned())
-        .unwrap_or_else(|| "positive".to_string());
-    let profile_id = match dep_id(&node.deps, "profile").or_else(|| dep_id(&node.deps, "shape")) {
-        Some(p) => p,
-        None => return,
-    };
-    let loop_pts = match resolve_shape_loop(state, &profile_id, &plane) {
-        Some(p) if p.len() >= 3 => p,
-        _ => return,
-    };
-    let normal = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized();
-    let (start_off, end_off) = match direction.as_str() {
-        "negative" => (-thickness, 0.0),
-        "both" => (-thickness / 2.0, thickness / 2.0),
-        _ => (0.0, thickness), // "positive"
-    };
-    let offset = normal * start_off;
-    let vec = normal * (end_off - start_off);
-    let shifted: Vec<Pnt> = loop_pts.iter().map(|p| *p + offset).collect();
-    let face = make_face(make_polygon(&shifted));
-    let solid = make_prism(&face, vec);
-    state.sm_bodies.insert(
-        id.to_string(),
-        SmBody {
-            solid: solid.clone(),
-            thickness,
-            plane,
-        },
-    );
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_to_solid(state: &mut State, id: &str, node: &DagNode) {
-    let body_id = match dep_id(&node.deps, "body") {
-        Some(b) => b,
-        None => return,
-    };
-    let solid = if let Some(sm) = state.sm_bodies.get(&body_id).cloned() {
-        sm.solid
-    } else if let Some(op) = state.operations.get(&body_id).cloned() {
-        op.solid
-    } else {
-        return;
-    };
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_edge_flange(state: &mut State, id: &str, node: &DagNode) {
-    let body_id = match dep_id(&node.deps, "body") {
-        Some(b) => b,
-        None => return,
-    };
-    let length = state
-        .resolve_num(&dep_id(&node.deps, "length"))
-        .unwrap_or(20.0);
-    let bend_angle_deg = state
-        .resolve_num(&dep_id(&node.deps, "bend_angle"))
-        .unwrap_or(90.0);
-
-    // Retrieve the parent sm body (or promote an operation to one).
-    let parent = if let Some(sm) = state.sm_bodies.get(&body_id).cloned() {
-        sm
-    } else if let Some(op) = state.operations.get(&body_id).cloned() {
-        let t = 2.0; // default thickness guess
-        SmBody {
-            solid: op.solid,
-            thickness: t,
-            plane: Trsf::identity(),
-        }
-    } else {
-        return;
-    };
-
-    let bb = parent.solid.bbox();
-    let t = parent.thickness;
-    let dx = bb.max[0] - bb.min[0];
-    let dy = bb.max[1] - bb.min[1];
-    let bend_rad = bend_angle_deg.to_radians();
-    let flange_z = (length * bend_rad.sin()).max(1e-3);
-
-    // Attach a simple perpendicular flange to the longer horizontal edge.
-    let flange = if dy >= dx {
-        make_box(
-            Pnt::new(bb.max[0] - t, bb.min[1], bb.max[2]),
-            t,
-            dy,
-            flange_z,
-        )
-    } else {
-        make_box(
-            Pnt::new(bb.min[0], bb.max[1] - t, bb.max[2]),
-            dx,
-            t,
-            flange_z,
-        )
-    };
-
-    let new_solid = fuse(&parent.solid, &flange);
-    state.sm_bodies.insert(
-        id.to_string(),
-        SmBody {
-            solid: new_solid.clone(),
-            thickness: t,
-            plane: parent.plane,
-        },
-    );
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid: new_solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_passthrough(state: &mut State, id: &str, node: &DagNode) {
-    let ty = state
-        .type_of
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| "SheetMetal".into());
-    state.error(format!(
-        "{ty}#{id}: bend/unfold not modelled by the IronStream kernel; the flat body is shown"
-    ));
-    let body_id = dep_id(&node.deps, "body")
-        .or_else(|| dep_id(&node.deps, "solid"))
-        .or_else(|| dep_id(&node.deps, "operation"));
-    if let Some(bid) = body_id {
-        if let Some(sm) = state.sm_bodies.get(&bid).cloned() {
-            state.sm_bodies.insert(id.to_string(), sm.clone());
-            state.operations.insert(
-                id.to_string(),
-                OpResult {
-                    solid: sm.solid,
-                    cut: false,
-                    shape: OpShape::Other,
-                },
-            );
-        } else if let Some(op) = state.operations.get(&bid).cloned() {
-            state.operations.insert(id.to_string(), op);
-        }
-    }
 }
 
 // ===================================================================
