@@ -223,7 +223,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         // no-op construction nodes that produce no geometry
         "FixedTranslationConstraint" | "AssemblyInterface" | "InterfaceGridSpec" => {}
 
-        "LinearPattern" | "PolarPattern" | "MoveBody" => {
+        "LinearPattern" | "PolarPattern" | "MoveBody" | "CurvePattern" => {
             op_transform_copies(state, type_name, id, node)
         }
         "BooleanOperation" => op_boolean(state, id, node),
@@ -812,9 +812,51 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             let d = d.normalized();
             let step = num_of(state, node, "spacing").unwrap_or(0.0);
             let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
-            (0..n)
-                .map(|i| Trsf::translation(d * (step * i as f64)))
+            let d2 = vec_of(state, node, "direction2", Pnt::origin());
+            let n2 = num_of(state, node, "count2").unwrap_or(1.0).max(1.0) as usize;
+            let step2 = num_of(state, node, "spacing2").unwrap_or(0.0);
+            let d2 = if d2.norm() > 0.0 { d2.normalized() } else { d2 };
+            let n2 = if d2.norm() > 0.0 { n2 } else { 1 };
+            (0..n2)
+                .flat_map(|j| {
+                    (0..n).map(move |i| {
+                        Trsf::translation(d * (step * i as f64) + d2 * (step2 * j as f64))
+                    })
+                })
                 .collect()
+        }
+        "CurvePattern" => {
+            let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
+            let align = state.resolve_bool(&dep_id(&node.deps, "align_to_path"));
+            let pid = dep_id(&node.deps, "path").unwrap_or_default();
+            let Some(mut path) = state.spline3ds.get(&pid).cloned() else {
+                state.error(format!("{ty}#{id}: path unresolved"));
+                return;
+            };
+            if let Some(h) = state.helices.get(&pid) {
+                // the exact helix (its stored samples are chords)
+                let e1 = ax2_xdir(h.axis);
+                let e2 = h.axis.cross(e1);
+                let turns = if h.pitch != 0.0 {
+                    h.height / h.pitch
+                } else {
+                    0.0
+                };
+                path = (0..=2048)
+                    .map(|i| {
+                        let f = i as f64 / 2048.0;
+                        let a = h.sign * 2.0 * PI * turns * f;
+                        h.center
+                            + (e1 * a.cos() + e2 * a.sin()) * h.radius
+                            + h.axis * (h.height * f)
+                    })
+                    .collect();
+            }
+            if path.len() < 2 {
+                state.error(format!("{ty}#{id}: path has < 2 points"));
+                return;
+            }
+            curve_placements(&path, n, align)
         }
         "PolarPattern" => {
             let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
@@ -861,6 +903,133 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             shape: OpShape::Other,
         },
     );
+}
+
+/// CurvePattern placements (port of the OCCT kernel's `pathPlacements`):
+/// `count` points evenly spaced by arc length; each copy moves by
+/// (point − start) and, aligned, turns with the path frame (T, N, T×N) about
+/// the start, N following the curvature (or carried along when straight).
+fn curve_placements(path: &[Pnt], count: usize, align: bool) -> Vec<Trsf> {
+    const SAMPLES: usize = 1024;
+    let pts = crate::features::resample_polyline(path, SAMPLES + 1);
+    let mut s = vec![0.0];
+    for k in 1..=SAMPLES {
+        s.push(s[k - 1] + (pts[k] - pts[k - 1]).norm());
+    }
+    let length = s[SAMPLES];
+    if length <= 1e-9 {
+        return vec![Trsf::identity()];
+    }
+    let at = |k: isize| k.clamp(0, SAMPLES as isize) as usize;
+    let unit = |v: Pnt| if v.norm() > 0.0 { v.normalized() } else { v };
+    let perp = |a: Pnt, u: Pnt| a - u * a.dot(u);
+    let t: Vec<Pnt> = (0..=SAMPLES as isize)
+        .map(|k| unit(pts[at(k + 1)] - pts[at(k - 1)]))
+        .collect();
+    let kv: Vec<Pnt> = (0..=SAMPLES as isize)
+        .map(|k| {
+            let ds = s[at(k + 1)] - s[at(k - 1)];
+            perp(
+                (t[at(k + 1)] - t[at(k - 1)]) * (1.0 / if ds != 0.0 { ds } else { 1.0 }),
+                t[k as usize],
+            )
+        })
+        .collect();
+    let any_perp = |t: Pnt| {
+        let r = if t.x.abs() < 0.9 {
+            Pnt::new(1.0, 0.0, 0.0)
+        } else {
+            Pnt::new(0.0, 1.0, 0.0)
+        };
+        unit(perp(r, t))
+    };
+    let curved: Vec<bool> = kv.iter().map(|k| k.norm() * length > 1e-4).collect();
+    let mut nn: Vec<Pnt> = Vec::new();
+    if curved.iter().all(|c| *c) {
+        for (k, v) in kv.iter().enumerate() {
+            let mut n = unit(*v);
+            if k > 0 && n.dot(nn[k - 1]) < 0.0 {
+                n = -n;
+            }
+            nn.push(n);
+        }
+    } else {
+        let first = curved.iter().position(|c| *c);
+        let n0 = first
+            .map(|f| perp(unit(kv[f]), t[0]))
+            .unwrap_or(Pnt::origin());
+        nn.push(if n0.norm() > 1e-6 {
+            unit(n0)
+        } else {
+            any_perp(t[0])
+        });
+        for k in 1..=SAMPLES {
+            let n = perp(nn[k - 1], t[k]);
+            nn.push(if n.norm() > 1e-9 {
+                unit(n)
+            } else {
+                any_perp(t[k])
+            });
+        }
+    }
+    let closed = (pts[0] - pts[SAMPLES]).norm() <= 1e-6 * length.max(1.0);
+    let step = if count <= 1 {
+        0.0
+    } else {
+        length / if closed { count } else { count - 1 } as f64
+    };
+    let mut places: Vec<(Pnt, [Pnt; 3])> = Vec::new();
+    let mut k = 0;
+    for i in 0..count {
+        let target = (step * i as f64).min(length);
+        while k < SAMPLES - 1 && s[k + 1] < target {
+            k += 1;
+        }
+        let f = ((target - s[k])
+            / if s[k + 1] - s[k] != 0.0 {
+                s[k + 1] - s[k]
+            } else {
+                1.0
+            })
+        .clamp(0.0, 1.0);
+        let near = if f < 0.5 { k } else { k + 1 };
+        let p = pts[k] + (pts[k + 1] - pts[k]) * f;
+        let tt = t[near];
+        let n = perp(nn[near], tt);
+        let n = if n.norm() > 1e-9 {
+            unit(n)
+        } else {
+            any_perp(tt)
+        };
+        places.push((p, [tt, n, tt.cross(n)]));
+    }
+    let (p0, a) = places[0];
+    places
+        .iter()
+        .map(|(p, b)| {
+            let mut m = [[0.0; 3]; 3];
+            if align {
+                let g = |v: Pnt, i: usize| [v.x, v.y, v.z][i];
+                for r in 0..3 {
+                    for c in 0..3 {
+                        m[r][c] = (0..3).map(|q| g(b[q], r) * g(a[q], c)).sum();
+                    }
+                }
+            } else {
+                m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            }
+            let rp0 = Pnt::new(
+                m[0][0] * p0.x + m[0][1] * p0.y + m[0][2] * p0.z,
+                m[1][0] * p0.x + m[1][1] * p0.y + m[1][2] * p0.z,
+                m[2][0] * p0.x + m[2][1] * p0.y + m[2][2] * p0.z,
+            );
+            let tr = *p - rp0;
+            Trsf {
+                m,
+                t: [tr.x, tr.y, tr.z],
+            }
+        })
+        .collect()
 }
 
 /// BooleanOperation: target op (UNION | INTERSECT | SUBTRACT) the tools.
