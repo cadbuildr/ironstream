@@ -625,6 +625,14 @@ pub fn interpolate_spline3(pts: &[Pnt], per_span: usize) -> Vec<Pnt> {
     for i in (0..n).rev() {
         m[i] = (r[i] - m[i + 1] * c[i]) * (1.0 / b[i]);
     }
+    if n == 2 {
+        // not-a-knot through three points: one parabola
+        let (h0, h1, s) = (h[0], h[1], h[0] + h[1]);
+        let (d0, d1) = (d(0), d(1));
+        m[0] = d0 * ((2.0 * h0 + h1) / s) - d1 * (h0 / s);
+        m[1] = d0 * (h1 / s) + d1 * (h0 / s);
+        m[2] = d1 * ((h0 + 2.0 * h1) / s) - d0 * (h1 / s);
+    }
     let mut out = vec![p[0]];
     for i in 0..n {
         let s = h[i] / 3.0;

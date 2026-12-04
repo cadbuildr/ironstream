@@ -1347,6 +1347,261 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
     Solid::from_mesh(m)
 }
 
+/// MultiSectionSweep (OCCT pipe shell): each section stays where it is but
+/// turns about its centre square to the spine; in between, the section shape
+/// (in spine-frame coordinates) and its centre are interpolated, and placed on
+/// the rotation-minimizing spine frame.
+fn pipe_shell(sections: &[Vec<Pnt>], path: &[Pnt]) -> Solid {
+    let k = sections.len();
+    let n = sections.iter().map(|s| s.len()).max().unwrap_or(0);
+    let frames = rmf(path);
+    let mut cents = Vec::new();
+    let mut idx = Vec::new();
+    let mut local: Vec<Vec<(f64, f64)>> = Vec::new();
+    for sec in sections {
+        let sec = if sec.len() == n {
+            sec.clone()
+        } else {
+            upsample_loop(sec, n)
+        };
+        let c = sec.iter().fold(Pnt::origin(), |a, p| a + *p) * (1.0 / sec.len() as f64);
+        let n0 = newell(&sec).normalized();
+        let ki = (0..path.len())
+            .min_by(|&a, &b| (path[a] - c).norm().total_cmp(&(path[b] - c).norm()))
+            .unwrap();
+        let (tg, r) = frames[ki];
+        let flip = if tg.dot(n0) < 0.0 { -1.0 } else { 1.0 };
+        // turn the section square to the spine
+        let ax = n0.cross(tg * flip);
+        let (sn, cs) = (ax.norm(), n0.dot(tg * flip).clamp(-1.0, 1.0));
+        let b = tg.cross(r);
+        local.push(
+            sec.iter()
+                .map(|p| {
+                    let v = if sn > 1e-12 {
+                        rot_vec(*p - c, ax * (1.0 / sn), sn.atan2(cs))
+                    } else {
+                        *p - c
+                    };
+                    (v.dot(r), v.dot(b))
+                })
+                .collect(),
+        );
+        cents.push(c);
+        idx.push(ki as f64);
+    }
+    let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
+    let weights = |s: f64| -> Vec<f64> {
+        if k <= 4 {
+            (0..k)
+                .map(|a| {
+                    (0..k)
+                        .filter(|&b| b != a)
+                        .map(|b| (s - knots[b]) / (knots[a] - knots[b]))
+                        .product()
+                })
+                .collect()
+        } else {
+            let f = s * (k - 1) as f64;
+            let i = (f.floor() as usize).min(k - 2);
+            let u = f - i as f64;
+            (0..k)
+                .map(|a| {
+                    if a == i {
+                        1.0 - u
+                    } else if a == i + 1 {
+                        u
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        }
+    };
+    let samples = (k - 1) * 24;
+    let rings: Vec<Vec<Pnt>> = (0..=samples)
+        .map(|j| {
+            let s = j as f64 / samples as f64;
+            let w = weights(s);
+            let c = cents
+                .iter()
+                .zip(&w)
+                .fold(Pnt::origin(), |a, (p, x)| a + *p * *x);
+            // spine frame: linear in the section's spine index
+            let f = s * (k - 1) as f64;
+            let i = (f.floor() as usize).min(k - 2);
+            let u = f - i as f64;
+            let ki = (idx[i] * (1.0 - u) + idx[i + 1] * u).round() as usize;
+            let (tg, r) = frames[ki.min(frames.len() - 1)];
+            let b = tg.cross(r);
+            (0..n)
+                .map(|q| {
+                    let (x, y) = local
+                        .iter()
+                        .zip(&w)
+                        .fold((0.0, 0.0), |a, (l, x)| (a.0 + l[q].0 * x, a.1 + l[q].1 * x));
+                    c + r * x + b * y
+                })
+                .collect()
+        })
+        .collect();
+    crate::features::skin(&rings, false)
+}
+
+/// Loft with guide rails (port of the OCCT kernel's `railLoft`): sections
+/// as polar radii r(θ) about their plane origins, six intermediate sections
+/// per gap bent onto every rail with a cos² bump, then a smooth loft.
+fn guided_loft(sections: &[Vec<Pnt>], planes: &[Trsf], rails: &[Vec<Pnt>]) -> Option<Solid> {
+    const NT: usize = 96;
+    const PER_GAP: usize = 6;
+    let n = sections.len();
+    if n < 2 || planes.len() < n {
+        return None;
+    }
+    let frame = |t: &Trsf| {
+        (
+            t.apply_point(Pnt::origin()),
+            t.apply_vector(Pnt::new(1.0, 0.0, 0.0)).normalized(),
+            t.apply_vector(Pnt::new(0.0, 1.0, 0.0)).normalized(),
+            t.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized(),
+        )
+    };
+    let frames: Vec<_> = planes[..n].iter().map(frame).collect();
+    let o0 = frames[0].0;
+    let z0 = frames[0].3;
+    let axis = if (frames[n - 1].0 - o0).dot(z0) >= 0.0 {
+        z0
+    } else {
+        -z0
+    };
+    let heights: Vec<f64> = frames.iter().map(|f| (f.0 - o0).dot(axis)).collect();
+    let two_pi = 2.0 * PI;
+    let polar = |sec: &[Pnt], f: &(Pnt, Pnt, Pnt, Pnt)| -> Option<Vec<f64>> {
+        let p2: Vec<(f64, f64)> = sec
+            .iter()
+            .map(|p| ((*p - f.0).dot(f.1), (*p - f.0).dot(f.2)))
+            .collect();
+        (0..NT)
+            .map(|k| {
+                let th = k as f64 / NT as f64 * two_pi;
+                let (dx, dy) = (th.cos(), th.sin());
+                let mut best: Option<f64> = None;
+                for i in 0..p2.len() {
+                    let (a, b) = (p2[i], p2[(i + 1) % p2.len()]);
+                    let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+                    let den = dx * ey - dy * ex;
+                    if den.abs() < 1e-12 {
+                        continue;
+                    }
+                    let s = (a.0 * ey - a.1 * ex) / den;
+                    let u = (a.0 * dy - a.1 * dx) / den;
+                    if (-1e-9..=1.0 + 1e-9).contains(&u) && s > 1e-9 {
+                        best = Some(best.map_or(s, |x: f64| x.max(s)));
+                    }
+                }
+                best
+            })
+            .collect()
+    };
+    let radii: Vec<Vec<f64>> = sections
+        .iter()
+        .zip(&frames)
+        .map(|(s, f)| polar(s, f))
+        .collect::<Option<_>>()?;
+    let rail_at = |pts: &[Pnt], h: f64| -> Option<Pnt> {
+        for w in pts.windows(2) {
+            let (ha, hb) = ((w[0] - o0).dot(axis), (w[1] - o0).dot(axis));
+            if (h - ha) * (h - hb) <= 0.0 && ha != hb {
+                return Some(w[0] + (w[1] - w[0]) * ((h - ha) / (hb - ha)));
+            }
+        }
+        None
+    };
+    let radius_at = |r: &[f64], th: f64| {
+        let x = th.rem_euclid(two_pi) / two_pi * NT as f64;
+        let i = x.floor() as usize % NT;
+        let u = x - x.floor();
+        r[i] * (1.0 - u) + r[(i + 1) % NT] * u
+    };
+    let bump = |d: f64| (d / 2.0).cos().powi(2);
+    let ring = |r: &[f64], o: Pnt, x: Pnt, y: Pnt| -> Vec<Pnt> {
+        (0..NT)
+            .map(|k| {
+                let th = k as f64 / NT as f64 * two_pi;
+                o + x * (r[k] * th.cos()) + y * (r[k] * th.sin())
+            })
+            .collect()
+    };
+    let mut all: Vec<Vec<Pnt>> = Vec::new();
+    for i in 0..n {
+        all.push(ring(&radii[i], frames[i].0, frames[i].1, frames[i].2));
+        if i == n - 1 {
+            break;
+        }
+        for k in 1..=PER_GAP {
+            let u = k as f64 / (PER_GAP + 1) as f64;
+            let h = heights[i] * (1.0 - u) + heights[i + 1] * u;
+            let o = frames[i].0 * (1.0 - u) + frames[i + 1].0 * u;
+            let (x, y) = (frames[i].1, frames[i].2);
+            let base: Vec<f64> = (0..NT)
+                .map(|j| radii[i][j] * (1.0 - u) + radii[i + 1][j] * u)
+                .collect();
+            let targets: Vec<(f64, f64)> = rails
+                .iter()
+                .filter_map(|r| rail_at(r, h))
+                .map(|p| {
+                    let d = p - o;
+                    let (a, b) = (d.dot(x), d.dot(y));
+                    (b.atan2(a), a.hypot(b))
+                })
+                .collect();
+            let g = targets.len();
+            // solve A c = deltas, A[i][j] = bump(θi − θj)
+            let mut m: Vec<Vec<f64>> = targets
+                .iter()
+                .map(|ti| {
+                    let mut row: Vec<f64> = targets.iter().map(|tj| bump(ti.0 - tj.0)).collect();
+                    row.push(ti.1 - radius_at(&base, ti.0));
+                    row
+                })
+                .collect();
+            for c in 0..g {
+                let p = (c..g)
+                    .max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))
+                    .unwrap();
+                m.swap(c, p);
+                if m[c][c].abs() < 1e-9 {
+                    return None;
+                }
+                for r in 0..g {
+                    if r != c {
+                        let f = m[r][c] / m[c][c];
+                        for col in c..=g {
+                            m[r][col] -= f * m[c][col];
+                        }
+                    }
+                }
+            }
+            let coef: Vec<f64> = (0..g).map(|r| m[r][g] / m[r][r]).collect();
+            let bent: Vec<f64> = (0..NT)
+                .map(|j| {
+                    let th = j as f64 / NT as f64 * two_pi;
+                    base[j]
+                        + (0..g)
+                            .map(|q| coef[q] * bump(th - targets[q].0))
+                            .sum::<f64>()
+                })
+                .collect();
+            all.push(ring(&bent, o, x, y));
+        }
+    }
+    Some(loft_sections_smooth(&all, true))
+}
+
+fn edits_part_trsf(state: &State, id: &str) -> Trsf {
+    edits::part_trsf(state, id)
+}
+
 fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     let is_cut = state.resolve_bool(&dep_id(&node.deps, "cut"));
     // shapes/profiles are the profile ids; sketchs/sketches are the plane ids.
@@ -1382,6 +1637,51 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         return;
     }
     let ruled = state.resolve_bool(&dep_id(&node.deps, "ruled"));
+    if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
+        let t = edits_part_trsf(state, id);
+        let path: Vec<Pnt> = path.iter().map(|p| t.apply_point(*p)).collect();
+        if path.len() >= 2 {
+            let solid = pipe_shell(&sections, &path);
+            state.operations.insert(
+                id.to_string(),
+                OpResult {
+                    solid,
+                    cut: is_cut,
+                    shape: OpShape::Other,
+                },
+            );
+            return;
+        }
+    }
+    let guides: Vec<Vec<Pnt>> = {
+        let t = edits_part_trsf(state, id);
+        dep_ids(&node.deps, "guides")
+            .iter()
+            .filter_map(|g| state.spline3ds.get(g))
+            .map(|g| g.iter().map(|p| t.apply_point(*p)).collect())
+            .collect()
+    };
+    if !guides.is_empty() {
+        let planes: Vec<Trsf> = sketch_ids
+            .iter()
+            .map(|s| resolve_section_plane(state, s))
+            .collect();
+        let Some(solid) = guided_loft(&sections, &planes, &guides) else {
+            state.error(format!(
+                "Loft#{id}: guides must run section to section on parallel planes"
+            ));
+            return;
+        };
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid,
+                cut: is_cut,
+                shape: OpShape::Other,
+            },
+        );
+        return;
+    }
     let solid = loft_sections_smooth(&sections, !ruled);
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps
