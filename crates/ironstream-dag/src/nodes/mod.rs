@@ -1619,6 +1619,48 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.unsupported.push(format!("Loft<2sections#{id}"));
         return;
     }
+    let is_surface = state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft");
+    let open = shape_ids
+        .iter()
+        .any(|s| state.type_of.get(s).is_some_and(|t| t == "CustomOpenShape"));
+    if is_surface && open {
+        // OCCT's SurfaceLoft through open curves: a ruled open sheet
+        // (replicad's loftWith defaults to ruled)
+        let mut rows: Vec<Vec<Pnt>> = Vec::new();
+        for (i, sid) in shape_ids.iter().enumerate() {
+            let plane = sketch_ids
+                .get(i)
+                .map(|s| resolve_section_plane(state, s))
+                .unwrap_or_else(Trsf::identity);
+            if let Some(c) = resolve_open_curve(state, sid, &plane) {
+                rows.push(c);
+            }
+        }
+        if rows.len() < 2 {
+            state.error(format!("SurfaceLoft#{id}: fewer than 2 resolved sections"));
+            return;
+        }
+        let n = rows
+            .iter()
+            .map(|r| r.len())
+            .max()
+            .unwrap_or(2)
+            .clamp(64, 128);
+        let rows: Vec<Vec<Pnt>> = rows
+            .iter()
+            .map(|r| crate::features::resample_polyline(r, n))
+            .collect();
+        let sheet = crate::features::sheet_from_rows(&rows, false);
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid: Solid::from_mesh(sheet.clone()),
+                cut: is_cut,
+                shape: OpShape::Sheet(sheet),
+            },
+        );
+        return;
+    }
     let mut sections: Vec<Vec<Pnt>> = Vec::new();
     for (i, sid) in shape_ids.iter().enumerate() {
         let plane = if i < sketch_ids.len() {
@@ -1636,7 +1678,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
     }
-    let ruled = state.resolve_bool(&dep_id(&node.deps, "ruled"));
+    let ruled = is_surface || state.resolve_bool(&dep_id(&node.deps, "ruled"));
     if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
         let t = edits_part_trsf(state, id);
         let path: Vec<Pnt> = path.iter().map(|p| t.apply_point(*p)).collect();
@@ -1661,7 +1703,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
             .map(|g| g.iter().map(|p| t.apply_point(*p)).collect())
             .collect()
     };
-    if !guides.is_empty() {
+    if !guides.is_empty() && !is_surface {
         let planes: Vec<Trsf> = sketch_ids
             .iter()
             .map(|s| resolve_section_plane(state, s))
