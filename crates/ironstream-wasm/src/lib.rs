@@ -81,6 +81,10 @@ pub struct CompileOptions {
 pub struct MeshOptions {
     pub circle_segments: Option<usize>,
     pub min_edge: Option<f64>,
+    /// OCCT-style linear deflection (the viewer's `meshConfig.tolerance`).
+    pub tolerance: Option<f64>,
+    /// OCCT-style angular deflection in radians (`meshConfig.angularTolerance`).
+    pub angular_tolerance: Option<f64>,
 }
 
 /// Surface Rust panics as readable console errors instead of `unreachable`.
@@ -179,17 +183,27 @@ pub fn compile(dag_json: &str) -> Result<JsValue, JsValue> {
 /// `compile(dagJson)` returns
 /// `{ meshes: [{ key, positions, indices, volume, reused }],
 ///    instances: [{ name, node_id, mesh_key, transform }],
-///    errors, unsupported, cache: { hits, misses, bytes } }`:
+///    errors, unsupported, cache: { hits, misses, bytes },
+///    construction: { frames, planes, sketches } }`:
 /// one part-local mesh per key (a key is the content hash of a part's
 /// sub-DAG, frame excluded, so it is stable across compiles and always meshes
 /// the same), one instance per part with its local -> world `transform`
 /// (16 floats, column-major). A mesh whose key was in the previous result is
-/// sent as `reused: true` without arrays.
+/// sent as `reused: true` without arrays. `construction` is what a viewer
+/// draws besides the meshes (see `construction_js`).
 #[wasm_bindgen]
 pub struct Kernel {
     compiler: Compiler,
     last: Option<CompileResult>,
     sent: std::collections::HashSet<String>,
+    /// Mesh key of the last compile -> index of a part that has that mesh
+    /// (for `mesh_topology` on non-instanced keys).
+    mesh_parts: std::collections::HashMap<String, usize>,
+    /// Feature histories for `pick_feature`, per part, for one DAG (by hash).
+    picks: Option<(
+        u64,
+        std::collections::HashMap<String, Option<ironstream_dag::pick::FeatureHistory>>,
+    )>,
 }
 
 #[wasm_bindgen]
@@ -200,10 +214,16 @@ impl Kernel {
             compiler: Compiler::new(MeshParams::default()),
             last: None,
             sent: Default::default(),
+            mesh_parts: Default::default(),
+            picks: None,
         }
     }
 
-    /// `{ circleSegments?, minEdge? }`. Changing them clears the caches.
+    /// `{ circleSegments?, minEdge?, tolerance?, angularTolerance? }`.
+    /// `tolerance` / `angularTolerance` are OCCT's mesh deflections (what the
+    /// viewer's `meshConfig` carries, see `MeshParams::from_tolerances`);
+    /// `circleSegments` / `minEdge` override what they derive. Nothing (or
+    /// `{}`) restores the default. Changing them clears the caches.
     #[wasm_bindgen(js_name = setMeshOptions)]
     pub fn set_mesh_options(&mut self, options: JsValue) -> Result<(), JsValue> {
         let o: MeshOptions = if options.is_undefined() || options.is_null() {
@@ -211,7 +231,14 @@ impl Kernel {
         } else {
             serde_wasm_bindgen::from_value(options).map_err(js_err)?
         };
-        let mut mp = MeshParams::default();
+        let mut mp = if o.tolerance.is_some() || o.angular_tolerance.is_some() {
+            MeshParams::from_tolerances(
+                o.tolerance.unwrap_or(0.0),
+                o.angular_tolerance.unwrap_or(0.0),
+            )
+        } else {
+            MeshParams::default()
+        };
         if let Some(n) = o.circle_segments {
             mp.circle_segments = n.max(8);
             mp.lat_segments = (n / 2).max(4);
@@ -237,7 +264,9 @@ impl Kernel {
         let meshes = Array::new();
         let instances = Array::new();
         let mut emitted: std::collections::HashSet<String> = Default::default();
-        for part in &result.parts {
+        self.mesh_parts.clear();
+        self.picks = None;
+        for (part_index, part) in result.parts.iter().enumerate() {
             let local = part
                 .instance
                 .as_ref()
@@ -250,6 +279,7 @@ impl Kernel {
                     identity.to_vec(),
                 ),
             };
+            self.mesh_parts.entry(key.clone()).or_insert(part_index);
             if emitted.insert(key.clone()) {
                 let o = Object::new();
                 set(&o, "key", &JsValue::from_str(&key))?;
@@ -297,6 +327,11 @@ impl Kernel {
             &JsValue::from_f64(s.ops_cached as f64),
         )?;
         set(&out, "cache", &cache)?;
+        set(
+            &out,
+            "construction",
+            &construction_js(&result.construction)?,
+        )?;
         self.last = Some(result);
         Ok(out.into())
     }
@@ -348,11 +383,247 @@ impl Kernel {
         Ok(ironstream::mesh_io::write_binary_stl(&all))
     }
 
+    /// The sheet-metal flat pattern of one instance (Part node id) of the
+    /// last compile as an R12 DXF (layers OUTLINE / BEND_UP / BEND_DOWN, mm),
+    /// the file replicad's DXF export writes. `undefined` when the part has
+    /// none: only a part whose body is a `SheetMetalToSolid` of an `Unfold`
+    /// has one. No recompile.
+    pub fn export_dxf(&self, node_id: &str) -> Result<Option<String>, JsValue> {
+        let r = self
+            .last
+            .as_ref()
+            .ok_or_else(|| js_err("nothing compiled yet"))?;
+        Ok(r.flat_patterns
+            .get(node_id)
+            .map(|p| ironstream_dag::dxf::write_dxf(p)))
+    }
+
+    /// Part node ids of the last compile that have a flat pattern (DXF).
+    pub fn flat_pattern_parts(&self) -> Vec<String> {
+        self.last
+            .as_ref()
+            .map(|r| {
+                r.parts
+                    .iter()
+                    .filter(|p| r.flat_patterns.contains_key(&p.node_id))
+                    .map(|p| p.node_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Geometry diff of two DAG versions (JSON; either may be undefined),
+    /// as the OCCT viewer's `compileDiff`: each version's parts fused in
+    /// world space, then `added` = new − previous, `removed` = previous −
+    /// new, `common` = new ∩ previous. Returns
+    /// `{ added, removed, common }`, each `{ positions, indices, volume }`
+    /// (world space), plus the `errors` of both compiles. Uses the kernel's
+    /// caches but leaves the last compile (exports, `reused` meshes) alone.
+    pub fn diff(
+        &mut self,
+        previous_json: Option<String>,
+        new_json: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        use js_sys::{Array, Float32Array, Object, Reflect, Uint32Array};
+        let mut errors: Vec<String> = Vec::new();
+        let mut build =
+            |json: Option<String>| -> Result<Vec<ironstream_dag::state::PartResult>, JsValue> {
+                let Some(json) = json else {
+                    return Ok(Vec::new());
+                };
+                let input =
+                    ironstream_dag::dag::CompilerInputDag::from_json(&json).map_err(js_err)?;
+                let r = self.compiler.compile(&input);
+                errors.extend(r.errors);
+                Ok(r.parts)
+            };
+        let previous = build(previous_json)?;
+        let new = build(new_json)?;
+        let d = ironstream_dag::diff::diff(&previous, &new);
+        let set = |o: &Object, k: &str, v: &JsValue| {
+            Reflect::set(o, &JsValue::from_str(k), v).map(|_| ())
+        };
+        let side = |s: &ironstream::prelude::Solid| -> Result<JsValue, JsValue> {
+            let o = Object::new();
+            let (p, ix) = if s.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                mesh_arrays(s.mesh())
+            };
+            set(&o, "positions", &Float32Array::from(&p[..]).into())?;
+            set(&o, "indices", &Uint32Array::from(&ix[..]).into())?;
+            let v = if s.is_empty() { 0.0 } else { s.volume() };
+            set(&o, "volume", &JsValue::from_f64(v))?;
+            Ok(o.into())
+        };
+        let out = Object::new();
+        set(&out, "added", &side(&d.added)?)?;
+        set(&out, "removed", &side(&d.removed)?)?;
+        set(&out, "common", &side(&d.common)?)?;
+        let errs = errors
+            .iter()
+            .map(|e| JsValue::from_str(e))
+            .collect::<Array>();
+        set(&out, "errors", &errs)?;
+        Ok(out.into())
+    }
+
+    /// Faces and edges of one mesh of the last compile (`key` as in
+    /// `compile().meshes[].key`), rebuilt from the mesh and its analytic
+    /// provenance (see `ironstream::face_topology`):
+    /// `{ faceIds: Uint32Array (one per triangle, in index order), faceCount,
+    ///    edgePoints: Float32Array (xyz of every edge polyline, back to back),
+    ///    edgeOffsets: Uint32Array (edge i is points [o[i], o[i+1])),
+    ///    edgeFaces: Uint32Array (the two faces of each edge; 0xffffffff = none) }`.
+    pub fn mesh_topology(&self, key: &str) -> Result<JsValue, JsValue> {
+        use js_sys::{Float32Array, Object, Reflect, Uint32Array};
+        let solid = match self.compiler.part_local(key) {
+            Some(s) => s,
+            None => {
+                let r = self
+                    .last
+                    .as_ref()
+                    .ok_or_else(|| js_err("nothing compiled yet"))?;
+                let i = *self
+                    .mesh_parts
+                    .get(key)
+                    .ok_or_else(|| js_err(format!("unknown mesh key {key}")))?;
+                &r.parts[i].solid
+            }
+        };
+        let topo = ironstream::face_topology::face_topology(solid);
+        let mut points: Vec<f32> = Vec::new();
+        let mut offsets: Vec<u32> = vec![0];
+        let mut faces: Vec<u32> = Vec::with_capacity(topo.edges.len() * 2);
+        for e in &topo.edges {
+            for p in &e.points {
+                points.extend([p.x as f32, p.y as f32, p.z as f32]);
+            }
+            offsets.push((points.len() / 3) as u32);
+            faces.extend(e.faces);
+        }
+        let out = Object::new();
+        let set = |k: &str, v: &JsValue| Reflect::set(&out, &JsValue::from_str(k), v).map(|_| ());
+        set("faceIds", &Uint32Array::from(&topo.tri_face[..]).into())?;
+        set("faceCount", &JsValue::from_f64(topo.face_count as f64))?;
+        set("edgePoints", &Float32Array::from(&points[..]).into())?;
+        set("edgeOffsets", &Uint32Array::from(&offsets[..]).into())?;
+        set("edgeFaces", &Uint32Array::from(&faces[..]).into())?;
+        Ok(out.into())
+    }
+
+    /// The operation of Part `part_node_id` whose surface holds the world
+    /// point (x, y, z): `{ nodeId, distance }`, or `null` when the point is
+    /// not on the part or the node is not a part. Same rule as the Replicad
+    /// adapter's `pickFeature` (see `ironstream_dag::pick`). The part's
+    /// per-operation bodies are built on its first pick and kept for the
+    /// same `dag_json` until the next compile.
+    pub fn pick_feature(
+        &mut self,
+        dag_json: &str,
+        part_node_id: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Result<JsValue, JsValue> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        dag_json.hash(&mut h);
+        let dag_hash = h.finish();
+        if self.picks.as_ref().map(|p| p.0) != Some(dag_hash) {
+            self.picks = Some((dag_hash, Default::default()));
+        }
+        let missing = !self.picks.as_ref().unwrap().1.contains_key(part_node_id);
+        if missing {
+            let input =
+                ironstream_dag::dag::CompilerInputDag::from_json(dag_json).map_err(js_err)?;
+            let history = self.compiler.feature_history(&input, part_node_id);
+            self.picks
+                .as_mut()
+                .unwrap()
+                .1
+                .insert(part_node_id.to_string(), history);
+        }
+        let history = self.picks.as_ref().unwrap().1.get(part_node_id).unwrap();
+        let Some(hit) = history
+            .as_ref()
+            .and_then(|h| h.pick(ironstream::gp::Pnt::new(x, y, z)))
+        else {
+            return Ok(JsValue::NULL);
+        };
+        let out = js_sys::Object::new();
+        js_sys::Reflect::set(&out, &"nodeId".into(), &JsValue::from_str(&hit.node_id))?;
+        js_sys::Reflect::set(&out, &"distance".into(), &JsValue::from_f64(hit.distance))?;
+        Ok(out.into())
+    }
+
     /// Drop the caches (the next compile builds and sends everything).
     pub fn clear_cache(&mut self) {
         self.compiler.clear();
         self.sent.clear();
     }
+}
+
+/// `{ frames: [{ id, name?, parent_id?, transform, display }],
+///    planes: [{ id, name?, frame_id?, transform, display }],
+///    sketches: [{ id, plane, elements: [{ id, type, paths, bounds, viewbox }] }] }`
+/// — transforms are column-major local -> world (16 floats); sketch `paths`
+/// are SVG path data in replicad's convention (Y mirrored). Only a DAG whose
+/// root is a `Sketch` has a sketch.
+fn construction_js(c: &ironstream_dag::construction::Construction) -> Result<JsValue, JsValue> {
+    use js_sys::{Array, Float64Array, Object, Reflect};
+    let set =
+        |o: &Object, k: &str, v: &JsValue| Reflect::set(o, &JsValue::from_str(k), v).map(|_| ());
+    let opt = |o: &Object, k: &str, v: &Option<String>| match v {
+        Some(s) => set(o, k, &JsValue::from_str(s)),
+        None => Ok(()),
+    };
+    let tf =
+        |t: &ironstream::gp::Trsf| -> JsValue { Float64Array::from(&column_major(t)[..]).into() };
+    let frames = Array::new();
+    for f in &c.frames {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&f.id))?;
+        opt(&o, "name", &f.name)?;
+        opt(&o, "parent_id", &f.parent_id)?;
+        set(&o, "transform", &tf(&f.transform))?;
+        set(&o, "display", &JsValue::from_bool(f.display))?;
+        frames.push(&o);
+    }
+    let planes = Array::new();
+    for p in &c.planes {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&p.id))?;
+        opt(&o, "name", &p.name)?;
+        opt(&o, "frame_id", &p.frame_id)?;
+        set(&o, "transform", &tf(&p.transform))?;
+        set(&o, "display", &JsValue::from_bool(p.display))?;
+        planes.push(&o);
+    }
+    let sketches = Array::new();
+    for s in &c.sketches {
+        let o = Object::new();
+        set(&o, "id", &JsValue::from_str(&s.id))?;
+        set(&o, "plane", &tf(&s.plane))?;
+        let elements = Array::new();
+        for e in &s.elements {
+            let eo = Object::new();
+            set(&eo, "id", &JsValue::from_str(&e.id))?;
+            set(&eo, "type", &JsValue::from_str(&e.type_name))?;
+            let paths: Array = e.paths.iter().map(|d| JsValue::from_str(d)).collect();
+            set(&eo, "paths", &paths)?;
+            set(&eo, "bounds", &Float64Array::from(&e.bounds[..]).into())?;
+            set(&eo, "viewbox", &JsValue::from_str(&e.viewbox))?;
+            elements.push(&eo);
+        }
+        set(&o, "elements", &elements)?;
+        sketches.push(&o);
+    }
+    let out = Object::new();
+    set(&out, "frames", &frames)?;
+    set(&out, "planes", &planes)?;
+    set(&out, "sketches", &sketches)?;
+    Ok(out.into())
 }
 
 /// Content fingerprint of a mesh (for parts that are not instanced).

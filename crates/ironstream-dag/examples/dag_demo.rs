@@ -15,8 +15,11 @@ fn main() {
             let m = p.solid.mesh();
             let base = mesh.verts.len();
             mesh.verts.extend_from_slice(&m.verts);
-            mesh.tris
-                .extend(m.tris.iter().map(|t| [t[0] + base, t[1] + base, t[2] + base]));
+            mesh.tris.extend(
+                m.tris
+                    .iter()
+                    .map(|t| [t[0] + base, t[1] + base, t[2] + base]),
+            );
         }
         std::fs::write(
             format!("{out}/{name}.stl"),

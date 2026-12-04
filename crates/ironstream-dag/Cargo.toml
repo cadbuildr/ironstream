@@ -16,6 +16,7 @@ path = "src/lib.rs"
 ironstream = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # Tests load the real CADbuildr fixtures and compute IOU.

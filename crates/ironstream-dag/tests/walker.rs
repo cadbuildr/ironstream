@@ -63,15 +63,15 @@ fn boolean_operation_subtracts() {
 }
 
 #[test]
-fn unbuilt_operations_fail_loudly() {
+fn fillet_is_built() {
+    // Fillet used to be unbuilt (and reported); it is a real edit now.
     let r = compile_json(&fixture("nodes/fillet.json")).unwrap();
     assert!(
-        r.errors
-            .iter()
-            .any(|e| e.starts_with("Fillet#") && e.contains("not built")),
+        !r.errors.iter().any(|e| e.starts_with("Fillet#")),
         "{:?}",
         r.errors
     );
+    assert!(volume(&r) > 0.0);
 }
 
 /// The same DAG compiles to the same mesh, vertex for vertex.
