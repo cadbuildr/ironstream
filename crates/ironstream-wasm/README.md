@@ -14,8 +14,16 @@ compile(dagJson: string): {
 Input is a serialized CADbuildr foundation DAG; output is three.js-ready geometry
 (`positions` flat xyz, `indices` flat triangles) plus exact per-part volume.
 
-The viewer uses the stateful `Kernel` class instead (`compile`, `export_step`,
-`export_stl`, `clear_cache`, see `src/lib.rs`). Its viewer operations beyond meshing:
+The viewer uses the stateful `Kernel` class instead (see the doc comments in
+`src/lib.rs`). Besides meshes and instances, `Kernel.compile()` returns
+`construction`: every Frame and Plane with its world transform (column-major),
+name, parent and `display` flag, and, when the DAG's root is a `Sketch`, an SVG
+preview of each of its shapes in replicad's convention (Y mirrored, `viewbox`
+with a 1-unit margin). `Kernel.setMeshOptions({ tolerance, angularTolerance })`
+tessellates the way OCCT's mesher reads those numbers
+(`MeshParams::from_tolerances`); `setMeshOptions()` restores the default.
+
+Other viewer operations beyond meshing:
 
 - `export_dxf(partNodeId): string | undefined`: the sheet-metal flat pattern of a part of
   the last compile as an R12 DXF (layers `OUTLINE`, `BEND_UP`, `BEND_DOWN`), the same file

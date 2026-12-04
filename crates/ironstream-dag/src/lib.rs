@@ -19,6 +19,7 @@
 // in the arc/winding math.
 #![allow(clippy::manual_range_contains)]
 
+pub mod construction;
 pub mod dag;
 pub mod diff;
 pub mod dxf;
@@ -42,6 +43,8 @@ pub struct CompileResult {
     /// Part node id -> sheet-metal flat pattern, for the parts that have one
     /// (see [`dxf`]); `dxf::write_dxf` writes it.
     pub flat_patterns: std::collections::HashMap<String, state::FlatPatternRef>,
+    /// Frames, planes and the root sketch's preview (see [`construction`]).
+    pub construction: construction::Construction,
 }
 
 /// A compiler that keeps its part and operation caches between compiles, so
@@ -127,6 +130,8 @@ impl Compiler {
         self.prev_parts = used_parts;
         self.prev_ops = used_ops;
 
+        let construction = construction::collect(input, &state);
+
         // Preserve discovery order of parts.
         let parts = state
             .part_order
@@ -140,6 +145,7 @@ impl Compiler {
             unsupported: state.unsupported,
             stats: state.stats,
             flat_patterns: state.flat_patterns,
+            construction,
         }
     }
 }

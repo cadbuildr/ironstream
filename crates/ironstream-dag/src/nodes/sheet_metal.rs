@@ -2375,6 +2375,7 @@ fn sphere(c: Pnt, r: f64, mp: MeshParams) -> Solid {
         circle_segments: mp.circle_segments.max(ARC_SEGS as usize),
         lat_segments: mp.lat_segments.max(ARC_SEGS as usize / 2),
         min_edge: 0.0,
+        deflection: 0.0,
     };
     make_sphere(r, mp).transformed(&Trsf::translation(c))
 }
