@@ -126,6 +126,9 @@ pub struct SmBody {
     pub flat: Option<Box<Flat>>,
     /// Set by SheetMetalLoftedBend: the developable ruling strip.
     pub loft: Option<Vec<super::sm_loft::Ruling>>,
+    /// Each edge flange's standalone wall (flange + bend region), before it
+    /// was fused into the body (replicad's `FlangeRecord.shape`).
+    pub walls: Vec<(String, Solid)>,
 }
 
 #[derive(Clone, Debug)]
@@ -251,6 +254,7 @@ pub fn process(state: &mut State, ty: &str, id: &str, node: &DagNode) {
         "SheetMetalFromSolid" => from_solid(state, id, node),
         "SheetMetalFormTool" => form_tool(state, id, node),
         "SheetMetalLoftedBend" => lofted_bend(state, id, node),
+        "SheetMetalClosedCorner" => closed_corner(state, node),
         other => {
             // Not built yet: the upstream body.
             let up = ["body", "target", "previous", "shape"]
@@ -651,6 +655,7 @@ fn base_flange(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         k_factor: num(state, node, "default_k_factor").unwrap_or(0.44),
         flat: None,
         loft: None,
+        walls: Vec::new(),
     })
 }
 
@@ -967,6 +972,7 @@ fn add_edge_flange(body: &mut SmBody, id: &str, axis: &EdgeAxis, spec: &FlangeSp
         return Err("EdgeFlange: trimming the parent left nothing".into());
     }
     body.solid = fuse(&trimmed, &region.solid);
+    body.walls.push((id.to_string(), region.solid.clone()));
     body.bends.push(Bend {
         axis_origin: region.axis_origin,
         parent: frame.flange.clone(),
@@ -2261,6 +2267,7 @@ fn contour_flange(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         k_factor: k,
         flat: None,
         loft: None,
+        walls: Vec::new(),
     })
 }
 
@@ -2752,6 +2759,7 @@ fn from_solid(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
         k_factor: k,
         flat: None,
         loft: None,
+        walls: Vec::new(),
     };
     let inset = rip_gap / 2.0 + r + t;
     for (i, (a, b)) in straight.iter().enumerate() {
@@ -3023,6 +3031,7 @@ fn lofted_bend(state: &State, id: &str, node: &DagNode) -> R<SmBody> {
             None => Some(dev.rulings),
             Some(_) => None,
         },
+        walls: Vec::new(),
     })
 }
 
@@ -3046,5 +3055,107 @@ fn unfold_lofted(mut body: SmBody, rulings: &[super::sm_loft::Ruling]) -> R<SmBo
         places: HashMap::new(),
     }));
     body.loft = None;
+    Ok(body)
+}
+
+// ===================================================================
+// Closed corner
+// ===================================================================
+
+/// replicad's SheetMetalClosedCorner: every pair of bent walls sharing a
+/// corner is mitered to the corner bisector (each wall's standalone shape
+/// cut before the union), on the trimmed base (body minus the full walls).
+fn closed_corner(state: &State, node: &DagNode) -> R<SmBody> {
+    let mut body = parent_body(state, node)?;
+    let corner = param(node, "corner_type", "BUTT").to_uppercase();
+    let gap = num(state, node, "gap").unwrap_or(0.0).max(0.0);
+    let overlap_ratio = num(state, node, "overlap_ratio").unwrap_or(0.5);
+    let t = body.thickness;
+    let plane_normal = body.root_flange()?.normal();
+    struct Wall {
+        shape: Solid,
+        o: Pnt,
+        e: Pnt,
+    }
+    let walls: Vec<Wall> = body
+        .walls
+        .iter()
+        .filter_map(|(fid, shape)| {
+            let b = body.bends.iter().find(|b| &b.child == fid)?;
+            Some(Wall {
+                shape: shape.clone(),
+                o: b.edge_origin,
+                e: b.edge_origin + b.edge_dir.normalized() * b.edge_len,
+            })
+        })
+        .collect();
+    if walls.len() < 2 {
+        return Ok(body);
+    }
+    let d = diag(&body.solid).max(1e-9);
+    let tol = 1e-4 * d;
+    let shapes: Vec<Solid> = walls.iter().map(|w| w.shape.clone()).collect();
+    let mut mitered = shapes.clone();
+    let mut excess: Vec<Solid> = Vec::new();
+    let shared = |a: &Wall, b: &Wall| -> Option<Pnt> {
+        for pa in [a.o, a.e] {
+            for pb in [b.o, b.e] {
+                if pa.distance(pb) <= tol {
+                    return Some(pa);
+                }
+            }
+        }
+        None
+    };
+    let dir_into = |w: &Wall, p: Pnt| -> Pnt {
+        let far = if p.distance(w.o) <= tol { w.e } else { w.o };
+        (far - p).normalized()
+    };
+    for i in 0..walls.len() {
+        for j in i + 1..walls.len() {
+            let Some(p) = shared(&walls[i], &walls[j]) else {
+                continue;
+            };
+            let (ui, uj) = (dir_into(&walls[i], p), dir_into(&walls[j], p));
+            let bis = ui + uj;
+            if bis.norm().powi(2) < 1e-9 {
+                continue;
+            }
+            let bis = bis.normalized();
+            let n = bis.cross(plane_normal);
+            if n.norm().powi(2) < 1e-9 {
+                continue;
+            }
+            let n = n.normalized();
+            let sgn = |x: f64, d: f64| if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { d };
+            let rm_i = n * -sgn(ui.dot(n), 1.0);
+            let rm_j = n * -sgn(uj.dot(n), -1.0);
+            let (mut off_i, mut off_j) = if gap > 0.0 { (gap / 2.0, gap / 2.0) } else { (0.0, 0.0) };
+            let lap = t * 2.0 * overlap_ratio;
+            if corner == "OVERLAP" {
+                off_j = lap;
+            } else if corner == "UNDERLAP" {
+                off_i = lap;
+            }
+            let hs_i = half_space_at(p - rm_i * off_i, rm_i, &body.solid);
+            let hs_j = half_space_at(p - rm_j * off_j, rm_j, &body.solid);
+            excess.push(common(&shapes[i], &hs_i));
+            excess.push(common(&shapes[j], &hs_j));
+            mitered[i] = cut(&mitered[i], &hs_i);
+            mitered[j] = cut(&mitered[j], &hs_j);
+        }
+    }
+    // (body − walls) ∪ mitered walls, without re-cutting the base: the
+    // body with the un-gouged mitered walls added, less what lies past the
+    // bisectors and in no mitered wall
+    let kept = fuse_all(&mitered);
+    let excess: Vec<Solid> = excess.into_iter().filter(|e| !e.is_empty()).collect();
+    let mut solid = fuse(&body.solid, &kept);
+    if !excess.is_empty() {
+        solid = cut(&solid, &cut(&fuse_all(&excess), &kept));
+    }
+    // the cuts along the bisector leave slivers of ~1e-4 between nearly
+    // coincident boolean vertices; weld them
+    body.solid = solid.cleaned(1e-2 * t.max(1e-3));
     Ok(body)
 }
