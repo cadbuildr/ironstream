@@ -1,0 +1,1520 @@
+//! Finder rules, mesh feature edges and faces, edge blends and face edits.
+//!
+//! IronStream solids are boundary meshes without B-rep topology, so the
+//! foundation's `EdgeFinder` / `FaceFinder` selections and the operations that
+//! consume them (Fillet, Chamfer, Shell with open faces, OffsetFace, MoveFace,
+//! DeleteFace, Draft, Split, ...) are rebuilt geometrically from the mesh:
+//!
+//! * **Edges.** Each triangle edge registers an interval on its supporting
+//!   line, tagged with the triangle's normal and the side it lies on. Where two
+//!   triangles with clearly different normals cover the same stretch of a line
+//!   that stretch is a sharp edge; collinear stretches with the same face pair
+//!   merge into straight edges, and closed planar chains of short edges become
+//!   circles (a cylinder meeting a cap). This is castiron's `blend.py`.
+//! * **Faces.** Triangles joined across smooth edges (dihedral under the
+//!   feature angle) form one face; a face whose triangles share a plane is
+//!   planar.
+//! * **Rules** follow the OCCT kernel's `applyEdgeFinder` / face finder
+//!   semantics.
+
+use ironstream::prelude::*;
+use std::collections::HashMap;
+use std::f64::consts::PI;
+use std::sync::Arc;
+
+const FEATURE_ANGLE: f64 = 20.0 * PI / 180.0;
+const ANGULAR_STEP: f64 = 2.0 * PI / 64.0;
+
+// ===================================================================
+// Rules
+// ===================================================================
+
+/// A compiled finder rule. Points and directions are part-local until
+/// [`Rule::placed`] maps them into world space; `InPlane` is built from a
+/// world-placed plane and is never moved.
+#[derive(Clone, Debug)]
+pub enum Rule {
+    All,
+    InDirection(Pnt),
+    AtAngle {
+        direction: Pnt,
+        angle_deg: f64,
+    },
+    IsCircle,
+    OfType(String),
+    InPlane {
+        origin: Pnt,
+        normal: Pnt,
+    },
+    ContainsPoint(Pnt),
+    AtDistance {
+        distance: f64,
+        point: Pnt,
+    },
+    InBox {
+        lo: Pnt,
+        hi: Pnt,
+    },
+    LengthRange(f64, f64),
+    RadiusRange(f64, f64),
+    And(Vec<Rule>),
+    Either(Vec<Rule>),
+    SortBy {
+        rule: Box<Rule>,
+        by: String,
+        take: String,
+        n: usize,
+    },
+}
+
+impl Rule {
+    /// The rule with its part-local points / directions mapped by `t`.
+    pub fn placed(&self, t: &Trsf) -> Rule {
+        match self {
+            Rule::InDirection(d) => Rule::InDirection(t.apply_vector(*d)),
+            Rule::AtAngle {
+                direction,
+                angle_deg,
+            } => Rule::AtAngle {
+                direction: t.apply_vector(*direction),
+                angle_deg: *angle_deg,
+            },
+            Rule::ContainsPoint(p) => Rule::ContainsPoint(t.apply_point(*p)),
+            Rule::AtDistance { distance, point } => Rule::AtDistance {
+                distance: *distance,
+                point: t.apply_point(*point),
+            },
+            Rule::InBox { lo, hi } => {
+                let (a, b) = (t.apply_point(*lo), t.apply_point(*hi));
+                Rule::InBox {
+                    lo: Pnt::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
+                    hi: Pnt::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+                }
+            }
+            Rule::And(rs) => Rule::And(rs.iter().map(|r| r.placed(t)).collect()),
+            Rule::Either(rs) => Rule::Either(rs.iter().map(|r| r.placed(t)).collect()),
+            Rule::SortBy { rule, by, take, n } => Rule::SortBy {
+                rule: Box::new(rule.placed(t)),
+                by: by.clone(),
+                take: take.clone(),
+                n: *n,
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+// ===================================================================
+// Small vector helpers
+// ===================================================================
+
+fn unit(v: Pnt) -> Pnt {
+    let n = v.norm();
+    if n > 0.0 {
+        v * (1.0 / n)
+    } else {
+        v
+    }
+}
+
+fn scale_of(mesh: &TriMesh) -> f64 {
+    let b = mesh.bbox();
+    if b.is_empty() {
+        return 1.0;
+    }
+    (b.max[0] - b.min[0])
+        .max(b.max[1] - b.min[1])
+        .max(b.max[2] - b.min[2])
+        .max(1e-9)
+}
+
+fn rotate_about(v: Pnt, k: Pnt, ang: f64) -> Pnt {
+    let k = unit(k);
+    let (c, s) = (ang.cos(), ang.sin());
+    v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
+}
+
+/// A closed solid from a raw triangle soup, oriented outward.
+pub fn solid_from_tris(mut m: TriMesh) -> Solid {
+    m = m.welded(1e-9);
+    if m.signed_volume() < 0.0 {
+        m.flip();
+    }
+    Solid::from_mesh(m)
+}
+
+// ===================================================================
+// Edges
+// ===================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EdgeKind {
+    Line,
+    Circle,
+}
+
+#[derive(Clone, Debug)]
+pub struct Edge {
+    pub kind: EdgeKind,
+    /// LINE: endpoints. CIRCLE: a point on the circle (both).
+    pub a: Pnt,
+    pub b: Pnt,
+    /// Outward normals of the two faces (LINE: exact; CIRCLE: at `a`).
+    pub n1: Pnt,
+    pub n2: Pnt,
+    /// Directions into face 1 / face 2, perpendicular to the edge.
+    pub t1: Pnt,
+    pub t2: Pnt,
+    pub center: Pnt,
+    pub axis: Pnt,
+    pub radius: f64,
+}
+
+impl Edge {
+    pub fn length(&self) -> f64 {
+        match self.kind {
+            EdgeKind::Circle => 2.0 * PI * self.radius,
+            EdgeKind::Line => (self.b - self.a).norm(),
+        }
+    }
+    pub fn midpoint(&self) -> Pnt {
+        match self.kind {
+            EdgeKind::Circle => self.a,
+            EdgeKind::Line => (self.a + self.b) * 0.5,
+        }
+    }
+    pub fn direction(&self) -> Pnt {
+        match self.kind {
+            EdgeKind::Circle => self.axis,
+            EdgeKind::Line => unit(self.b - self.a),
+        }
+    }
+    pub fn convex(&self) -> bool {
+        self.t1.dot(self.n2) < -1e-9 && self.t2.dot(self.n1) < -1e-9
+    }
+}
+
+type Seg = (Pnt, Pnt, Pnt, Pnt, Pnt, Pnt); // p, r, na, sa, nb, sb
+
+fn segments(mesh: &TriMesh, scale: f64) -> Vec<Seg> {
+    let q = 1e-6 * scale;
+    let mut lines: HashMap<[i64; 6], (Pnt, Pnt, Vec<(f64, f64, Pnt, Pnt)>)> = HashMap::new();
+    let mut order: Vec<[i64; 6]> = Vec::new();
+    for t in &mesh.tris {
+        let (a, b, c) = (mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]);
+        let n = (b - a).cross(c - a);
+        if n.norm() < 1e-14 * scale * scale {
+            continue;
+        }
+        let n = unit(n);
+        for (p0, p1, p2) in [(a, b, c), (b, c, a), (c, a, b)] {
+            let d = p1 - p0;
+            if d.norm() < q {
+                continue;
+            }
+            let d = unit(d);
+            let mut sgn = 1.0;
+            for comp in [d.x, d.y, d.z] {
+                if comp.abs() > 1e-9 {
+                    sgn = if comp > 0.0 { 1.0 } else { -1.0 };
+                    break;
+                }
+            }
+            let dc = d * sgn;
+            let foot = p0 - dc * p0.dot(dc);
+            let key = [
+                (dc.x * 1e6).round() as i64,
+                (dc.y * 1e6).round() as i64,
+                (dc.z * 1e6).round() as i64,
+                (foot.x / q).round() as i64,
+                (foot.y / q).round() as i64,
+                (foot.z / q).round() as i64,
+            ];
+            let (s0, s1) = (p0.dot(dc), p1.dot(dc));
+            let off = p2 - p0;
+            let side = unit(off - dc * off.dot(dc));
+            let ent = lines.entry(key).or_insert_with(|| {
+                order.push(key);
+                (dc, foot, Vec::new())
+            });
+            ent.2.push((s0.min(s1), s0.max(s1), n, side));
+        }
+    }
+    let mut out = Vec::new();
+    for key in order {
+        let (dc, foot, ivs) = &lines[&key];
+        if ivs.len() < 2 {
+            continue;
+        }
+        let mut cuts: Vec<f64> = ivs.iter().flat_map(|iv| [iv.0, iv.1]).collect();
+        cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let (lo, hi) = (w[0], w[1]);
+            if hi - lo < q {
+                continue;
+            }
+            let mid = 0.5 * (lo + hi);
+            let cover: Vec<&(f64, f64, Pnt, Pnt)> =
+                ivs.iter().filter(|iv| iv.0 <= mid && mid <= iv.1).collect();
+            if cover.len() != 2 {
+                continue;
+            }
+            let (na, sa, nb, sb) = (cover[0].2, cover[0].3, cover[1].2, cover[1].3);
+            if na.dot(nb).clamp(-1.0, 1.0).acos() < FEATURE_ANGLE {
+                continue;
+            }
+            out.push((*foot + *dc * lo, *foot + *dc * hi, na, sa, nb, sb));
+        }
+    }
+    out
+}
+
+fn r5(v: f64) -> i64 {
+    (v * 1e5).round() as i64
+}
+
+/// Sharp edges of a mesh solid: straight edges and full circles.
+pub fn find_edges(solid: &Solid) -> Vec<Edge> {
+    let mesh = solid.mesh();
+    if mesh.verts.is_empty() {
+        return Vec::new();
+    }
+    let scale = scale_of(mesh);
+    let segs = segments(mesh, scale);
+    let tol = 1e-6 * scale;
+
+    // merge collinear touching stretches with the same face pair
+    let mut groups: HashMap<Vec<i64>, Vec<Seg>> = HashMap::new();
+    let mut gorder: Vec<Vec<i64>> = Vec::new();
+    for s in segs {
+        let d = unit(s.1 - s.0);
+        let mut pair = [
+            [r5(s.2.x), r5(s.2.y), r5(s.2.z)],
+            [r5(s.4.x), r5(s.4.y), r5(s.4.z)],
+        ];
+        pair.sort();
+        let mut key = vec![r5(d.x), r5(d.y), r5(d.z)];
+        key.extend(pair.iter().flatten());
+        groups
+            .entry(key.clone())
+            .or_insert_with(|| {
+                gorder.push(key);
+                Vec::new()
+            })
+            .push(s);
+    }
+    let mut edges: Vec<Edge> = Vec::new();
+    for key in gorder {
+        let mut ss = groups.remove(&key).unwrap();
+        let d = unit(ss[0].1 - ss[0].0);
+        ss.sort_by(|a, b| a.0.dot(d).partial_cmp(&b.0.dot(d)).unwrap());
+        let mut cur: Option<(Pnt, Pnt, Seg)> = None;
+        for s in ss {
+            let (p, r) = if (s.1 - s.0).dot(d) > 0.0 {
+                (s.0, s.1)
+            } else {
+                (s.1, s.0)
+            };
+            match cur.as_mut() {
+                Some(c) if (p - c.1).norm() < tol => c.1 = r,
+                _ => {
+                    if let Some(c) = cur.take() {
+                        edges.push(line_edge(c));
+                    }
+                    cur = Some((p, r, s));
+                }
+            }
+        }
+        if let Some(c) = cur {
+            edges.push(line_edge(c));
+        }
+    }
+
+    // circles: chains of short straight edges that close in a plane
+    let short: Vec<usize> = (0..edges.len())
+        .filter(|&i| edges[i].length() < 0.35 * scale)
+        .collect();
+    let pk = |p: Pnt| {
+        (
+            (p.x / tol).round() as i64,
+            (p.y / tol).round() as i64,
+            (p.z / tol).round() as i64,
+        )
+    };
+    let mut by_pt: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    for (si, &i) in short.iter().enumerate() {
+        by_pt.entry(pk(edges[i].a)).or_default().push(si);
+        by_pt.entry(pk(edges[i].b)).or_default().push(si);
+    }
+    let mut used = vec![false; short.len()];
+    let mut in_circle = vec![false; edges.len()];
+    let mut circles: Vec<Edge> = Vec::new();
+    for i0 in 0..short.len() {
+        if used[i0] {
+            continue;
+        }
+        let e0 = &edges[short[i0]];
+        let mut chain = vec![i0];
+        let mut pts = vec![e0.a, e0.b];
+        used[i0] = true;
+        let mut cur = e0.b;
+        let mut ok = false;
+        for _ in 0..short.len() {
+            let nxt = by_pt
+                .get(&pk(cur))
+                .and_then(|v| v.iter().copied().find(|&j| !used[j]));
+            let Some(j) = nxt else {
+                ok = (cur - pts[0]).norm() < tol;
+                break;
+            };
+            used[j] = true;
+            chain.push(j);
+            let e = &edges[short[j]];
+            cur = if (e.a - cur).norm() < tol { e.b } else { e.a };
+            pts.push(cur);
+            if (cur - pts[0]).norm() < tol {
+                ok = true;
+                break;
+            }
+        }
+        if !ok || chain.len() < 12 {
+            continue;
+        }
+        let ring = &pts[..pts.len() - 1];
+        let c =
+            ring.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / ring.len() as f64);
+        let rad = ring.iter().map(|p| (*p - c).norm()).sum::<f64>() / ring.len() as f64;
+        if rad <= 0.0
+            || ring
+                .iter()
+                .map(|p| ((*p - c).norm() - rad).abs())
+                .fold(0.0, f64::max)
+                > 1e-3 * rad
+        {
+            continue;
+        }
+        let mut nrm = Pnt::new(0.0, 0.0, 0.0);
+        for k in 0..ring.len() {
+            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+            nrm = nrm
+                + Pnt::new(
+                    (a.y - b.y) * (a.z + b.z),
+                    (a.z - b.z) * (a.x + b.x),
+                    (a.x - b.x) * (a.y + b.y),
+                );
+        }
+        let e0 = edges[short[chain[0]]].clone();
+        for &j in &chain {
+            in_circle[short[j]] = true;
+        }
+        circles.push(Edge {
+            kind: EdgeKind::Circle,
+            a: e0.midpoint(),
+            b: e0.midpoint(),
+            center: c,
+            axis: unit(nrm),
+            radius: rad,
+            ..e0
+        });
+    }
+    let mut out: Vec<Edge> = edges
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !in_circle[*i])
+        .map(|(_, e)| e)
+        .collect();
+    out.extend(circles);
+    out
+}
+
+fn line_edge(c: (Pnt, Pnt, Seg)) -> Edge {
+    let (p, r, s) = c;
+    Edge {
+        kind: EdgeKind::Line,
+        a: p,
+        b: r,
+        n1: s.2,
+        n2: s.4,
+        t1: s.3,
+        t2: s.5,
+        center: Pnt::new(0.0, 0.0, 0.0),
+        axis: Pnt::new(0.0, 0.0, 1.0),
+        radius: 0.0,
+    }
+}
+
+/// Filter edges by a (world-placed) rule, as the OCCT kernel's
+/// `applyEdgeFinder` / `postFilterEdges`.
+pub fn select_edges(edges: &[Edge], rule: &Rule) -> Vec<Edge> {
+    let keep = |f: &dyn Fn(&Edge) -> bool| edges.iter().filter(|e| f(e)).cloned().collect();
+    match rule {
+        Rule::All => edges.to_vec(),
+        Rule::And(rs) => {
+            let mut out = edges.to_vec();
+            for r in rs {
+                out = select_edges(&out, r);
+            }
+            out
+        }
+        Rule::Either(rs) => {
+            let mut out: Vec<Edge> = Vec::new();
+            for r in rs {
+                for e in select_edges(edges, r) {
+                    if !out.iter().any(|o| {
+                        (o.a - e.a).norm() < 1e-12 && (o.b - e.b).norm() < 1e-12 && o.kind == e.kind
+                    }) {
+                        out.push(e);
+                    }
+                }
+            }
+            out
+        }
+        Rule::InDirection(d) => {
+            let d = unit(*d);
+            keep(&|e| e.kind == EdgeKind::Line && (e.direction().dot(d).abs() - 1.0).abs() < 1e-6)
+        }
+        Rule::AtAngle {
+            direction,
+            angle_deg,
+        } => {
+            let d = unit(*direction);
+            let want = angle_deg.to_radians();
+            let want = want.min(PI - want);
+            keep(&|e| {
+                e.kind == EdgeKind::Line
+                    && (e.direction().dot(d).abs().min(1.0).acos() - want).abs() < 1e-4
+            })
+        }
+        Rule::IsCircle => keep(&|e| e.kind == EdgeKind::Circle),
+        Rule::OfType(t) => {
+            let t = t.to_ascii_uppercase();
+            keep(&|e| match e.kind {
+                EdgeKind::Line => t == "LINE",
+                EdgeKind::Circle => t == "CIRCLE",
+            })
+        }
+        Rule::InPlane { origin, normal } => {
+            let n = unit(*normal);
+            let on = |p: Pnt| (p - *origin).dot(n).abs() < 1e-6 * p.norm().max(1.0);
+            let mut out: Vec<Edge> = keep(&|e| e.kind == EdgeKind::Line && on(e.a) && on(e.b));
+            out.extend(
+                edges
+                    .iter()
+                    .filter(|e| {
+                        e.kind == EdgeKind::Circle
+                            && on(e.center)
+                            && (e.axis.dot(n).abs() - 1.0).abs() < 1e-6
+                    })
+                    .cloned(),
+            );
+            out
+        }
+        Rule::ContainsPoint(p) => keep(&|e| match e.kind {
+            EdgeKind::Line => {
+                let d = e.direction();
+                let s = (*p - e.a).dot(d);
+                let foot = e.a + d * s;
+                s >= -1e-6
+                    && s <= e.length() + 1e-6
+                    && (*p - foot).norm() < 1e-6 * e.length().max(1.0)
+            }
+            EdgeKind::Circle => {
+                ((*p - e.center).norm() - e.radius).abs() < 1e-4 * e.radius
+                    && (*p - e.center).dot(e.axis).abs() < 1e-4 * e.radius
+            }
+        }),
+        Rule::AtDistance { distance, point } => keep(&|e| {
+            if e.kind != EdgeKind::Line {
+                return false;
+            }
+            let d = e.direction();
+            let s = (*point - e.a).dot(d).clamp(0.0, e.length());
+            ((*point - (e.a + d * s)).norm() - distance).abs() < 1e-6 * distance.max(1.0)
+        }),
+        Rule::InBox { lo, hi } => keep(&|e| {
+            let m = if e.kind == EdgeKind::Circle {
+                e.center
+            } else {
+                e.midpoint()
+            };
+            m.x >= lo.x - 1e-9
+                && m.x <= hi.x + 1e-9
+                && m.y >= lo.y - 1e-9
+                && m.y <= hi.y + 1e-9
+                && m.z >= lo.z - 1e-9
+                && m.z <= hi.z + 1e-9
+        }),
+        Rule::LengthRange(lo, hi) => keep(&|e| e.length() >= *lo && e.length() <= *hi),
+        Rule::RadiusRange(lo, hi) => {
+            keep(&|e| e.kind == EdgeKind::Circle && e.radius >= *lo && e.radius <= *hi)
+        }
+        Rule::SortBy { rule, by, take, n } => {
+            let mut inner = select_edges(edges, rule);
+            let by = by.to_ascii_uppercase();
+            let key = |e: &Edge| {
+                let m = if e.kind == EdgeKind::Circle {
+                    e.center
+                } else {
+                    e.midpoint()
+                };
+                match by.as_str() {
+                    "X" => m.x,
+                    "Y" => m.y,
+                    "Z" => m.z,
+                    "LENGTH" => e.length(),
+                    "RADIUS" => e.radius,
+                    _ => 0.0,
+                }
+            };
+            inner.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap());
+            match take.to_ascii_uppercase().as_str() {
+                "FIRST" => inner.truncate(1),
+                "LAST" => {
+                    let l = inner.len();
+                    inner.drain(..l.saturating_sub(1));
+                }
+                _ => inner.truncate((*n).max(1)),
+            }
+            inner
+        }
+    }
+}
+
+// ===================================================================
+// Blends
+// ===================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BlendMode {
+    Fillet,
+    Chamfer,
+}
+
+/// Section (3D points in the plane through `e` perpendicular to the edge) of
+/// the material a blend removes.
+fn blend_section(
+    e: Pnt,
+    t1: Pnt,
+    t2: Pnt,
+    size: f64,
+    mode: BlendMode,
+    size2: Option<f64>,
+) -> Vec<Pnt> {
+    let th = t1.dot(t2).clamp(-1.0, 1.0).acos();
+    let bis = unit(t1 + t2);
+    let out = e - bis * (1e-3 * size);
+    if mode == BlendMode::Chamfer {
+        let d2 = size2.unwrap_or(size);
+        return vec![out, e + t1 * size, e + t2 * d2];
+    }
+    let k = size / (th / 2.0).tan();
+    let (p1, p2) = (e + t1 * k, e + t2 * k);
+    let c = e + bis * (size / (th / 2.0).sin());
+    let (a1, a2) = (unit(p1 - c), unit(p2 - c));
+    let sweep = PI - th;
+    let n = ((sweep / ANGULAR_STEP).ceil() as usize).max(2);
+    let w = unit(a1.cross(a2));
+    let mut pts = vec![out, p1];
+    for i in 1..n {
+        let ang = sweep * i as f64 / n as f64;
+        let r = a1 * ang.cos() + w.cross(a1) * ang.sin();
+        pts.push(c + r * size);
+    }
+    pts.push(p2);
+    pts
+}
+
+/// Skin equal-length rings into a closed solid: `closed` joins the last ring
+/// to the first (a revolution); otherwise both end rings are capped.
+pub fn skin(rings: &[Vec<Pnt>], closed: bool) -> Solid {
+    let mut m = TriMesh::new();
+    let nr = rings.len();
+    if nr < 2 {
+        return Solid::empty();
+    }
+    let k = rings[0].len();
+    let steps = if closed { nr } else { nr - 1 };
+    for i in 0..steps {
+        let (r0, r1) = (&rings[i], &rings[(i + 1) % nr]);
+        for j in 0..k {
+            let j2 = (j + 1) % k;
+            m.push_triangle(r0[j], r0[j2], r1[j2]);
+            m.push_triangle(r0[j], r1[j2], r1[j]);
+        }
+    }
+    if !closed {
+        let first: Vec<Pnt> = rings[0].iter().rev().cloned().collect();
+        m.push_polygon(&first);
+        m.push_polygon(&rings[nr - 1]);
+    }
+    solid_from_tris(m)
+}
+
+/// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
+/// `size_end` makes a straight-edge fillet's radius vary linearly from `size`
+/// at the edge start to `size_end` at its end. Returns the solid and the number
+/// of edges blended.
+pub fn blend(
+    solid: &Solid,
+    edges: &[Edge],
+    size: f64,
+    size_end: Option<f64>,
+    mode: BlendMode,
+    size2: Option<f64>,
+) -> (Solid, usize) {
+    let mut tools: Vec<Solid> = Vec::new();
+    for e in edges {
+        if !e.convex() {
+            continue;
+        }
+        match e.kind {
+            EdgeKind::Line => {
+                let d = e.direction();
+                let ext = 1e-3 * size;
+                let a = e.a - d * ext;
+                let len = e.length() + 2.0 * ext;
+                match size_end {
+                    Some(s1) if (s1 - size).abs() > 1e-12 => {
+                        let n = 24;
+                        let rings: Vec<Vec<Pnt>> = (0..=n)
+                            .map(|i| {
+                                let f = i as f64 / n as f64;
+                                let r = size + (s1 - size) * f;
+                                let mut sec =
+                                    blend_section(a + d * (len * f), e.t1, e.t2, r, mode, size2);
+                                // equal point count along the edge (n arc steps depend on the angle only)
+                                sec.truncate(sec.len());
+                                sec
+                            })
+                            .collect();
+                        tools.push(skin(&rings, false));
+                    }
+                    _ => {
+                        let sec = blend_section(a, e.t1, e.t2, size, mode, size2);
+                        let face = make_face(make_polygon(&sec));
+                        tools.push(make_prism(&face, d * len));
+                    }
+                }
+            }
+            EdgeKind::Circle => {
+                let sec = blend_section(e.a, e.t1, e.t2, size, mode, size2);
+                let n = 64;
+                let rings: Vec<Vec<Pnt>> = (0..n)
+                    .map(|i| {
+                        let ang = 2.0 * PI * i as f64 / n as f64;
+                        sec.iter()
+                            .map(|p| e.center + rotate_about(*p - e.center, e.axis, ang))
+                            .collect()
+                    })
+                    .collect();
+                tools.push(skin(&rings, true));
+            }
+        }
+    }
+    if tools.is_empty() {
+        return (solid.clone(), 0);
+    }
+    let count = tools.len();
+    // one cut per tool: neighbouring tools overlap at shared corners with
+    // nearly coplanar faces, which a single union of all tools mis-classifies
+    let mut out = solid.clone();
+    for t in &tools {
+        out = cut(&out, t);
+    }
+    (out, count)
+}
+
+// ===================================================================
+// Faces
+// ===================================================================
+
+/// A face of a mesh solid: triangles joined across smooth edges.
+#[derive(Clone, Debug)]
+pub struct MFace {
+    pub tris: Vec<[Pnt; 3]>,
+    /// (unit outward normal, plane offset) when every triangle is coplanar.
+    pub plane: Option<(Pnt, f64)>,
+}
+
+impl MFace {
+    pub fn points(&self) -> impl Iterator<Item = &Pnt> {
+        self.tris.iter().flat_map(|t| t.iter())
+    }
+    pub fn bbox_diag(&self) -> f64 {
+        let mut b = BBox::empty();
+        for p in self.points() {
+            b.add(*p);
+        }
+        Pnt::new(
+            b.max[0] - b.min[0],
+            b.max[1] - b.min[1],
+            b.max[2] - b.min[2],
+        )
+        .norm()
+    }
+    pub fn distance(&self, p: Pnt) -> f64 {
+        self.tris
+            .iter()
+            .map(|t| point_triangle_distance(p, t[0], t[1], t[2]))
+            .fold(f64::INFINITY, f64::min)
+    }
+    /// Boundary loops (directed as the face's triangles run them).
+    pub fn boundary_loops(&self) -> Vec<Vec<Pnt>> {
+        let m = self.mesh().welded(1e-7);
+        let mut count: HashMap<(usize, usize), i32> = HashMap::new();
+        for t in &m.tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                *count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        let mut next: HashMap<usize, usize> = HashMap::new();
+        for t in &m.tris {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                if count[&(a.min(b), a.max(b))] == 1 {
+                    next.insert(a, b);
+                }
+            }
+        }
+        let mut loops = Vec::new();
+        let mut seen: std::collections::HashSet<usize> = Default::default();
+        let mut starts: Vec<usize> = next.keys().copied().collect();
+        starts.sort();
+        for s in starts {
+            if seen.contains(&s) {
+                continue;
+            }
+            let mut lp = Vec::new();
+            let mut cur = s;
+            while seen.insert(cur) {
+                lp.push(m.verts[cur]);
+                match next.get(&cur) {
+                    Some(&n) => cur = n,
+                    None => break,
+                }
+            }
+            if lp.len() >= 3 {
+                loops.push(lp);
+            }
+        }
+        loops
+    }
+    pub fn mesh(&self) -> TriMesh {
+        let mut m = TriMesh::new();
+        for t in &self.tris {
+            m.push_triangle(t[0], t[1], t[2]);
+        }
+        m
+    }
+}
+
+fn point_triangle_distance(p: Pnt, a: Pnt, b: Pnt, c: Pnt) -> f64 {
+    // Ericson, Real-Time Collision Detection 5.1.5
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (p - a).norm();
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return (p - b).norm();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (p - (a + ab * v)).norm();
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return (p - c).norm();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (p - (a + ac * w)).norm();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (p - (b + (c - b) * w)).norm();
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let (v, w) = (vb * denom, vc * denom);
+    (p - (a + ab * v + ac * w)).norm()
+}
+
+/// Faces of a mesh solid.
+pub fn find_faces(solid: &Solid) -> Vec<MFace> {
+    let scale = scale_of(solid.mesh());
+    let m = solid.mesh().welded(1e-7 * scale).conformed(1e-7 * scale);
+    let nt = m.tris.len();
+    let normals: Vec<Pnt> = m
+        .tris
+        .iter()
+        .map(|t| unit((m.verts[t[1]] - m.verts[t[0]]).cross(m.verts[t[2]] - m.verts[t[0]])))
+        .collect();
+    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (i, t) in m.tris.iter().enumerate() {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            edge_tris.entry((a.min(b), a.max(b))).or_default().push(i);
+        }
+    }
+    // union-find over smooth edges
+    let mut parent: Vec<usize> = (0..nt).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for ts in edge_tris.values() {
+        if ts.len() != 2 {
+            continue;
+        }
+        let (i, j) = (ts[0], ts[1]);
+        if normals[i].dot(normals[j]).clamp(-1.0, 1.0).acos() < FEATURE_ANGLE {
+            let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
+            if ri != rj {
+                parent[ri] = rj;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut gorder = Vec::new();
+    for i in 0..nt {
+        if normals[i].norm() < 0.5 {
+            continue;
+        }
+        let r = find(&mut parent, i);
+        groups
+            .entry(r)
+            .or_insert_with(|| {
+                gorder.push(r);
+                Vec::new()
+            })
+            .push(i);
+    }
+    let mut faces = Vec::new();
+    for r in gorder {
+        let ids = &groups[&r];
+        let tris: Vec<[Pnt; 3]> = ids
+            .iter()
+            .map(|&i| {
+                let t = m.tris[i];
+                [m.verts[t[0]], m.verts[t[1]], m.verts[t[2]]]
+            })
+            .collect();
+        // area-weighted normal; planar when every vertex lies on its plane
+        let mut n = Pnt::new(0.0, 0.0, 0.0);
+        for t in &tris {
+            n = n + (t[1] - t[0]).cross(t[2] - t[0]);
+        }
+        let n = unit(n);
+        let d = tris[0][0].dot(n);
+        let planar = n.norm() > 0.5
+            && tris
+                .iter()
+                .flat_map(|t| t.iter())
+                .all(|p| (p.dot(n) - d).abs() <= 1e-6 * scale.max(1.0));
+        faces.push(MFace {
+            tris,
+            plane: planar.then_some((n, d)),
+        });
+    }
+    faces
+}
+
+/// Faces a (world-placed) rule selects.
+pub fn select_faces(faces: &[MFace], rule: &Rule) -> Vec<usize> {
+    match rule {
+        Rule::ContainsPoint(p) => {
+            let d: Vec<f64> = faces.iter().map(|f| f.distance(*p)).collect();
+            let exact: Vec<usize> = (0..faces.len()).filter(|&i| d[i] <= 1e-3).collect();
+            if !exact.is_empty() {
+                return exact;
+            }
+            // a point on a curved face lies off the facets by up to the sagitta
+            let best = (0..faces.len())
+                .filter(|&i| faces[i].plane.is_none() && d[i] <= 0.02 * faces[i].bbox_diag())
+                .min_by(|&a, &b| d[a].partial_cmp(&d[b]).unwrap());
+            best.into_iter().collect()
+        }
+        Rule::And(rs) => {
+            let mut keep: Vec<usize> = (0..faces.len()).collect();
+            for r in rs {
+                let s = select_faces(faces, r);
+                keep.retain(|i| s.contains(i));
+            }
+            keep
+        }
+        Rule::Either(rs) => {
+            let mut out: Vec<usize> = Vec::new();
+            for r in rs {
+                for i in select_faces(faces, r) {
+                    if !out.contains(&i) {
+                        out.push(i);
+                    }
+                }
+            }
+            out.sort();
+            out
+        }
+        _ => (0..faces.len())
+            .filter(|&i| face_matches(&faces[i], rule))
+            .collect(),
+    }
+}
+
+fn face_matches(f: &MFace, rule: &Rule) -> bool {
+    match rule {
+        Rule::All => true,
+        Rule::InPlane { origin, normal } => {
+            let n = unit(*normal);
+            f.points()
+                .all(|p| (*p - *origin).dot(n).abs() <= 1e-4 * p.norm().max(1.0))
+        }
+        Rule::InDirection(d) => f
+            .plane
+            .is_some_and(|(n, _)| (n.dot(unit(*d)).abs() - 1.0).abs() < 1e-6),
+        Rule::InBox { lo, hi } => f.points().all(|p| {
+            p.x >= lo.x - 1e-6
+                && p.x <= hi.x + 1e-6
+                && p.y >= lo.y - 1e-6
+                && p.y <= hi.y + 1e-6
+                && p.z >= lo.z - 1e-6
+                && p.z <= hi.z + 1e-6
+        }),
+        Rule::OfType(t) => {
+            let t = t.to_ascii_uppercase();
+            (t == "PLANE") == f.plane.is_some()
+        }
+        _ => false,
+    }
+}
+
+// ===================================================================
+// Convex polytopes and half-spaces
+// ===================================================================
+
+/// The convex polytope `{x : n·x <= d}` over `planes`, clipped to `bound`
+/// (min, max corners). Empty when the planes enclose nothing.
+pub fn polytope(planes: &[(Pnt, f64)], lo: Pnt, hi: Pnt) -> Solid {
+    let p = |i: usize, j: usize, k: usize| {
+        Pnt::new(
+            if i == 0 { lo.x } else { hi.x },
+            if j == 0 { lo.y } else { hi.y },
+            if k == 0 { lo.z } else { hi.z },
+        )
+    };
+    let mut polys: Vec<Vec<Pnt>> = vec![
+        vec![p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+        vec![p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+        vec![p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+        vec![p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+        vec![p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+        vec![p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+    ];
+    let span = (hi - lo).norm().max(1e-9);
+    let eps = 1e-10 * span;
+    for &(n0, d0) in planes {
+        let nn = n0.norm();
+        if nn < 1e-12 {
+            continue;
+        }
+        let (n, d) = (n0 * (1.0 / nn), d0 / nn);
+        let mut cap: Vec<Pnt> = Vec::new();
+        let mut next = Vec::new();
+        for poly in &polys {
+            let k = poly.len();
+            let mut out = Vec::new();
+            for i in 0..k {
+                let (a, b) = (poly[i], poly[(i + 1) % k]);
+                let (da, db) = (a.dot(n) - d, b.dot(n) - d);
+                if da <= eps {
+                    out.push(a);
+                }
+                if (da < -eps && db > eps) || (da > eps && db < -eps) {
+                    let x = a + (b - a) * (da / (da - db));
+                    out.push(x);
+                    cap.push(x);
+                } else if da.abs() <= eps {
+                    cap.push(a);
+                }
+            }
+            if out.len() >= 3 {
+                next.push(out);
+            }
+        }
+        polys = next;
+        if polys.is_empty() {
+            return Solid::empty();
+        }
+        // cap polygon on the plane, ordered counter-clockwise about n
+        let mut uniq: Vec<Pnt> = Vec::new();
+        for c in cap {
+            if !uniq.iter().any(|u| (*u - c).norm() < 1e-9 * span) {
+                uniq.push(c);
+            }
+        }
+        if uniq.len() >= 3 {
+            let ctr = uniq.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, q| a + *q)
+                * (1.0 / uniq.len() as f64);
+            let u = unit(n.any_perpendicular());
+            let v = n.cross(u);
+            uniq.sort_by(|a, b| {
+                let (pa, pb) = (*a - ctr, *b - ctr);
+                pa.dot(v)
+                    .atan2(pa.dot(u))
+                    .partial_cmp(&pb.dot(v).atan2(pb.dot(u)))
+                    .unwrap()
+            });
+            polys.push(uniq);
+        }
+    }
+    let mut m = TriMesh::new();
+    for poly in &polys {
+        m.push_polygon(poly);
+    }
+    let m = m.welded(1e-9 * span).conformed(1e-9 * span);
+    let mut m = m;
+    if m.signed_volume() < 0.0 {
+        m.flip();
+    }
+    Solid::from_mesh(m)
+}
+
+/// Every triangle plane of a mesh (outward normal, offset), deduplicated.
+pub fn facet_planes(mesh: &TriMesh) -> Vec<(Pnt, f64)> {
+    let mut out: Vec<(Pnt, f64)> = Vec::new();
+    let mut seen: std::collections::HashSet<[i64; 4]> = Default::default();
+    let scale = scale_of(mesh);
+    for t in &mesh.tris {
+        let (a, b, c) = (mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]);
+        let n = (b - a).cross(c - a);
+        if n.norm() < 1e-12 * scale * scale {
+            continue;
+        }
+        let n = unit(n);
+        let d = a.dot(n);
+        let key = [
+            (n.x * 1e7).round() as i64,
+            (n.y * 1e7).round() as i64,
+            (n.z * 1e7).round() as i64,
+            (d / scale * 1e7).round() as i64,
+        ];
+        if seen.insert(key) {
+            out.push((n, d));
+        }
+    }
+    out
+}
+
+/// Whether a mesh solid is convex: every vertex lies inside every facet plane.
+pub fn is_convex(mesh: &TriMesh) -> bool {
+    let scale = scale_of(mesh);
+    let planes = facet_planes(mesh);
+    planes
+        .iter()
+        .all(|(n, d)| mesh.verts.iter().all(|v| v.dot(*n) <= d + 1e-6 * scale))
+}
+
+/// A box comfortably containing `solid` (corners), grown by `pad`.
+pub fn bound_of(solid: &Solid, pad: f64) -> (Pnt, Pnt) {
+    let b = solid.bbox();
+    (
+        Pnt::new(b.min[0] - pad, b.min[1] - pad, b.min[2] - pad),
+        Pnt::new(b.max[0] + pad, b.max[1] + pad, b.max[2] + pad),
+    )
+}
+
+/// The half-space `{x : n·x <= d}` inside the box `lo..hi`.
+pub fn half_space(n: Pnt, d: f64, lo: Pnt, hi: Pnt) -> Solid {
+    polytope(&[(n, d)], lo, hi)
+}
+
+/// Closed solid swept by translating a set of triangles (a face) by `v`.
+pub fn extrude_tris(tris: &[[Pnt; 3]], v: Pnt) -> Solid {
+    let mut m = TriMesh::new();
+    for t in tris {
+        m.push_triangle(t[0], t[2], t[1]);
+        m.push_triangle(t[0] + v, t[1] + v, t[2] + v);
+    }
+    let face = MFace {
+        tris: tris.to_vec(),
+        plane: None,
+    };
+    for lp in face.boundary_loops() {
+        let k = lp.len();
+        for i in 0..k {
+            let (a, b) = (lp[i], lp[(i + 1) % k]);
+            m.push_triangle(a, b, b + v);
+            m.push_triangle(a, b + v, a + v);
+        }
+    }
+    solid_from_tris(m)
+}
+
+// ===================================================================
+// Body modifiers
+// ===================================================================
+
+/// A deferred edit of the part's running body (an operation with no `solid`
+/// input: it applies to whatever the part has built so far).
+#[derive(Clone)]
+pub struct Modifier(pub Arc<dyn Fn(&Solid) -> Solid + Send + Sync>);
+
+impl std::fmt::Debug for Modifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Modifier")
+    }
+}
+
+// ===================================================================
+// Face edits
+// ===================================================================
+
+/// Hollow `solid` inward by `t`, leaving `open` faces open. Exact for convex
+/// solids (the cavity is the polytope of the facet planes moved in by `t`);
+/// otherwise the cavity is the extrusion of the cross-section, which is right
+/// for prisms (boxes, extruded profiles) opened on a cap.
+pub fn shell(solid: &Solid, faces: &[MFace], open: &[usize], t: f64) -> Option<Solid> {
+    let mesh = solid.mesh();
+    let scale = scale_of(mesh);
+    let (lo, hi) = bound_of(solid, 0.5 * scale + 2.0 * t.abs());
+    let open_planes: Vec<(Pnt, f64)> = open.iter().filter_map(|&i| faces[i].plane).collect();
+    let is_open = |n: Pnt, d: f64| {
+        open_planes
+            .iter()
+            .any(|(on, od)| (on.dot(n) - 1.0).abs() < 1e-9 && (od - d).abs() < 1e-6 * scale)
+    };
+    if std::env::var("ISDAG_DEBUG").is_ok() {
+        eprintln!(
+            "shell: {} faces, open {:?}, convex {}",
+            faces.len(),
+            open,
+            is_convex(mesh)
+        );
+    }
+    if is_convex(mesh) {
+        let planes: Vec<(Pnt, f64)> = facet_planes(mesh)
+            .into_iter()
+            .filter(|(n, d)| !is_open(*n, *d))
+            .map(|(n, d)| (n, d - t))
+            .collect();
+        let inner = polytope(&planes, lo, hi);
+        if inner.is_empty() {
+            return None;
+        }
+        return Some(cut(solid, &inner));
+    }
+    // prism: an axis along which every face is either a cap or parallel
+    for &fi in open {
+        let Some((n, d)) = faces[fi].plane else {
+            continue;
+        };
+        let walls_ok = faces.iter().all(|f| match f.plane {
+            Some((m, _)) => (m.dot(n).abs() - 1.0).abs() < 1e-6 || m.dot(n).abs() < 1e-6,
+            None => f.tris.iter().all(|tr| {
+                let fn_ = unit((tr[1] - tr[0]).cross(tr[2] - tr[0]));
+                fn_.dot(n).abs() < 1e-6
+            }),
+        });
+        if !walls_ok {
+            continue;
+        }
+        // cross-section = the bottom (opposite) cap faces, offset inward
+        let bottom: Vec<&MFace> = faces
+            .iter()
+            .filter(|f| f.plane.is_some_and(|(m, _)| (m.dot(n) + 1.0).abs() < 1e-6))
+            .collect();
+        let zmin = bottom
+            .iter()
+            .filter_map(|f| f.plane.map(|(_, dd)| -dd))
+            .fold(f64::INFINITY, f64::min);
+        if !zmin.is_finite() {
+            continue;
+        }
+        // a prism has caps only at its two ends
+        let mid_cap = faces.iter().any(|f| {
+            f.plane.is_some_and(|(m, dd)| {
+                let lvl = dd * m.dot(n).signum();
+                (m.dot(n).abs() - 1.0).abs() < 1e-6
+                    && (lvl - d).abs() > 1e-6 * scale
+                    && (lvl - zmin).abs() > 1e-6 * scale
+            })
+        });
+        if mid_cap {
+            continue;
+        }
+        let height = d - zmin;
+        if height <= t {
+            return None;
+        }
+        // section loops of the open cap: inset by t in the cap plane
+        let cap = &faces[fi];
+        let u = unit(n.any_perpendicular());
+        let v = n.cross(u);
+        let mut tools: Vec<Solid> = Vec::new();
+        for lp in cap.boundary_loops() {
+            let pts2: Vec<[f64; 2]> = lp.iter().map(|p| [p.dot(u), p.dot(v)]).collect();
+            let area: f64 = (0..pts2.len())
+                .map(|i| {
+                    let (a, b) = (pts2[i], pts2[(i + 1) % pts2.len()]);
+                    a[0] * b[1] - b[0] * a[1]
+                })
+                .sum::<f64>()
+                * 0.5;
+            if area <= 0.0 {
+                continue; // a hole loop of the cap
+            }
+            let inset = ironstream::geom_offset_wire::offset_closed_wire(&pts2, -t);
+            if inset.len() < 3 {
+                continue;
+            }
+            let base = zmin + t;
+            let pts3: Vec<Pnt> = inset
+                .iter()
+                .map(|q| u * q[0] + v * q[1] + n * base)
+                .collect();
+            let face = make_face(make_polygon(&pts3));
+            tools.push(make_prism(&face, n * (height - t + 0.01 * scale)));
+        }
+        if tools.is_empty() {
+            return None;
+        }
+        let tool = if tools.len() == 1 {
+            tools.pop().unwrap()
+        } else {
+            fuse_all(&tools)
+        };
+        return Some(cut(solid, &tool));
+    }
+    shell_general(solid, faces, open, t)
+}
+
+/// The wall of a shell as the union of every closed face's slab (the face
+/// swept `t` inward along its vertex normals) and, on each reflex edge, the
+/// block between the two faces' offsets (OCCT's intersection join), clipped
+/// to the solid. Sharp convex corners come out exact; curved faces follow
+/// their facets.
+fn shell_general(solid: &Solid, faces: &[MFace], open: &[usize], t: f64) -> Option<Solid> {
+    let mut parts: Vec<Solid> = Vec::new();
+    for (i, f) in faces.iter().enumerate() {
+        if open.contains(&i) {
+            continue;
+        }
+        let s = face_slab(f, t);
+        if !s.is_empty() {
+            parts.push(s);
+        }
+    }
+    for e in find_edges(solid) {
+        if e.convex() {
+            continue;
+        }
+        let sec = |p: Pnt| vec![p, p - e.n1 * t, p - e.n1 * t - e.n2 * t, p - e.n2 * t];
+        match e.kind {
+            EdgeKind::Line => {
+                let d = e.direction();
+                let ext = 1e-4 * t;
+                let a = e.a - d * ext;
+                let face = make_face(make_polygon(&sec(a)));
+                parts.push(make_prism(&face, d * (e.length() + 2.0 * ext)));
+            }
+            EdgeKind::Circle => {
+                let base = sec(e.a);
+                // the face normals at `a` turn with the circle
+                let n = 64;
+                let rings: Vec<Vec<Pnt>> = (0..n)
+                    .map(|k| {
+                        let ang = 2.0 * PI * k as f64 / n as f64;
+                        base.iter()
+                            .map(|p| e.center + rotate_about(*p - e.center, e.axis, ang))
+                            .collect()
+                    })
+                    .collect();
+                parts.push(skin(&rings, true));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let dbg = std::env::var("ISDAG_DEBUG").is_ok();
+    if dbg {
+        for p in &parts {
+            eprintln!(
+                "shell part vol={:.3} open={}",
+                p.volume(),
+                p.mesh().open_edge_count(1e-7)
+            );
+        }
+    }
+    let wall = fuse_all(&parts);
+    if dbg {
+        eprintln!("wall vol={:.3}", wall.volume());
+    }
+    let out = common(solid, &wall);
+    (!out.is_empty()).then_some(out)
+}
+
+/// A face swept `t` inward along its vertex normals, as a closed solid.
+fn face_slab(f: &MFace, t: f64) -> Solid {
+    let m = f.mesh().welded(1e-7);
+    let mut vn = vec![Pnt::new(0.0, 0.0, 0.0); m.verts.len()];
+    for tr in &m.tris {
+        let n = (m.verts[tr[1]] - m.verts[tr[0]]).cross(m.verts[tr[2]] - m.verts[tr[0]]);
+        for &k in tr {
+            vn[k] = vn[k] + n;
+        }
+    }
+    let inner: Vec<Pnt> = m
+        .verts
+        .iter()
+        .zip(&vn)
+        .map(|(v, n)| *v - unit(*n) * t)
+        .collect();
+    let mut out = TriMesh::new();
+    for tr in &m.tris {
+        out.push_triangle(m.verts[tr[0]], m.verts[tr[1]], m.verts[tr[2]]);
+        out.push_triangle(inner[tr[0]], inner[tr[2]], inner[tr[1]]);
+    }
+    let mut count: HashMap<(usize, usize), i32> = HashMap::new();
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (a, b) = (tr[k], tr[(k + 1) % 3]);
+            *count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    for tr in &m.tris {
+        for k in 0..3 {
+            let (a, b) = (tr[k], tr[(k + 1) % 3]);
+            if count[&(a.min(b), a.max(b))] == 1 {
+                out.push_triangle(m.verts[b], m.verts[a], inner[a]);
+                out.push_triangle(m.verts[b], inner[a], inner[b]);
+            }
+        }
+    }
+    solid_from_tris(out)
+}
+
+/// Replace planar face `f` by the plane `(n2, d2)` over the face's footprint:
+/// material between the old and new planes is added or removed inside the
+/// prism the face sweeps along its normal. Exact when the face's neighbours
+/// meet it at right angles (offset / move of a box face).
+pub fn replace_plane(solid: &Solid, f: &MFace, n2: Pnt, d2: f64) -> Solid {
+    let Some((n, d)) = f.plane else {
+        return solid.clone();
+    };
+    let scale = scale_of(solid.mesh());
+    let reach = 4.0 * scale + (d2 - d).abs() * 4.0;
+    let (lo, hi) = {
+        let (a, b) = bound_of(solid, reach);
+        (a, b)
+    };
+    let back: Vec<[Pnt; 3]> = f
+        .tris
+        .iter()
+        .map(|t| [t[0] - n * reach, t[1] - n * reach, t[2] - n * reach])
+        .collect();
+    let prism = extrude_tris(&back, n * (2.0 * reach));
+    // remove: inside the prism, outside the new plane
+    let above_new = half_space(-n2, -d2, lo, hi);
+    let removed = cut(solid, &common(&prism, &above_new));
+    // add: inside the prism, under the new plane, outside the old one
+    let below_new = half_space(n2, d2, lo, hi);
+    let above_old = half_space(-n, -d, lo, hi);
+    let add = common(&common(&prism, &below_new), &above_old);
+    if add.is_empty() || add.volume() < 1e-12 {
+        removed
+    } else {
+        fuse(&removed, &add)
+    }
+}
+
+/// Fill the void a deleted face bounded: the face (reversed) closed by a cap
+/// on each of its boundary loops, fused into the solid.
+pub fn delete_face(solid: &Solid, f: &MFace) -> Solid {
+    let mut m = TriMesh::new();
+    for t in &f.tris {
+        m.push_triangle(t[0], t[2], t[1]);
+    }
+    for lp in f.boundary_loops() {
+        let c = lp.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / lp.len() as f64);
+        for i in 0..lp.len() {
+            m.push_triangle(c, lp[i], lp[(i + 1) % lp.len()]);
+        }
+    }
+    let void = solid_from_tris(m);
+    if void.is_empty() {
+        return solid.clone();
+    }
+    fuse(solid, &void)
+}
+
+/// Split a mesh solid into its connected shells, each cavity shell attached
+/// to the shell that encloses it.
+pub fn lumps(solid: &Solid) -> Vec<Solid> {
+    let scale = scale_of(solid.mesh());
+    let m = solid.mesh().welded(1e-7 * scale);
+    let nt = m.tris.len();
+    let mut parent: Vec<usize> = (0..m.verts.len()).collect();
+    fn find(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    for t in &m.tris {
+        for k in 1..3 {
+            let (a, b) = (find(&mut parent, t[0]), find(&mut parent, t[k]));
+            if a != b {
+                parent[a] = b;
+            }
+        }
+    }
+    let mut groups: HashMap<usize, TriMesh> = HashMap::new();
+    let mut order = Vec::new();
+    for i in 0..nt {
+        let t = m.tris[i];
+        let r = find(&mut parent, t[0]);
+        groups
+            .entry(r)
+            .or_insert_with(|| {
+                order.push(r);
+                TriMesh::new()
+            })
+            .push_triangle(m.verts[t[0]], m.verts[t[1]], m.verts[t[2]]);
+    }
+    let shells: Vec<TriMesh> = order
+        .into_iter()
+        .map(|r| groups.remove(&r).unwrap())
+        .collect();
+    let (outer, inner): (Vec<TriMesh>, Vec<TriMesh>) =
+        shells.into_iter().partition(|s| s.signed_volume() >= 0.0);
+    let mut outs: Vec<TriMesh> = outer;
+    for cav in inner {
+        let p = cav.verts[0];
+        let host = outs.iter().position(|o| {
+            let b = o.bbox();
+            p.x >= b.min[0]
+                && p.x <= b.max[0]
+                && p.y >= b.min[1]
+                && p.y <= b.max[1]
+                && p.z >= b.min[2]
+                && p.z <= b.max[2]
+        });
+        match host {
+            Some(h) => outs[h].extend(&cav),
+            None => {}
+        }
+    }
+    outs.into_iter().map(Solid::from_mesh).collect()
+}

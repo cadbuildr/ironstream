@@ -92,6 +92,12 @@ pub enum OpShape {
     },
     /// Helical sweep of a planar section (no twist).
     Helical(crate::thread::HelicalSweep),
+    /// An edit of one input body (Fillet / Shell / ... with a `solid`): its
+    /// solid replaces the part's running body instead of fusing into it.
+    Body,
+    /// An edit of the part's running body (no `solid` input), applied when
+    /// the part is assembled; the op's own solid is empty.
+    Modify(crate::features::Modifier),
 }
 
 /// A finished part: its combined solid and display name.
@@ -175,6 +181,8 @@ pub struct State {
     pub stats: CompileStats,
     /// node id -> type name (for error messages).
     pub type_of: HashMap<String, String>,
+    /// finder / rule node id -> compiled rule (part-local points)
+    pub rules: HashMap<String, crate::features::Rule>,
 }
 
 impl State {

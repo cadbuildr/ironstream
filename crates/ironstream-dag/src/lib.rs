@@ -20,6 +20,7 @@
 #![allow(clippy::manual_range_contains)]
 
 pub mod dag;
+pub mod features;
 pub mod instance;
 pub mod iou;
 pub mod nodes;

@@ -17,6 +17,7 @@ use ironstream::gp::Ax3;
 use ironstream::prelude::*;
 use std::f64::consts::PI;
 
+mod edits;
 mod geom_helpers;
 use geom_helpers::*;
 
@@ -171,7 +172,18 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "Scale" => op_scale(state, id, node),
         "Loft" | "SurfaceLoft" | "MultiSectionSweep" => op_loft(state, id, node),
         "Sweep" => op_sweep(state, id, node),
-        "Shell" => op_shell(state, id, node),
+        "Shell" => {
+            if !edits::op_shell(state, id, node) {
+                op_shell(state, id, node)
+            }
+        }
+        "Fillet" | "Chamfer" => edits::op_blend(state, type_name, id, node),
+        "OffsetFace" | "MoveFace" | "DeleteFace" | "Draft" => {
+            edits::op_face_edit(state, type_name, id, node)
+        }
+        "Split" => edits::op_split(state, id, node),
+        "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
+        t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
         "Stitch" => op_stitch(state, id, node),
         "Thicken" => op_thicken(state, id, node),
         "SheetMetalBaseFlange" => op_sm_base_flange(state, id, node),
@@ -186,11 +198,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         | "SheetMetalTab"
         | "Unfold" => op_sm_passthrough(state, id, node),
         // no-op construction nodes that produce no geometry
-        "EdgeFinder"
-        | "InPlaneFinderRule"
-        | "FixedTranslationConstraint"
-        | "AssemblyInterface"
-        | "InterfaceGridSpec" => {}
+        "FixedTranslationConstraint" | "AssemblyInterface" | "InterfaceGridSpec" => {}
 
         "LinearPattern" | "PolarPattern" | "MoveBody" => {
             op_transform_copies(state, type_name, id, node)
@@ -250,6 +258,123 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     let taper = state
         .resolve_num(&dep_id(&node.deps, "taper"))
         .unwrap_or(0.0);
+    let cond = node
+        .params
+        .get("end_condition")
+        .and_then(|v| v.as_str())
+        .unwrap_or("BLIND")
+        .to_ascii_uppercase();
+    let (start, end) = match cond.as_str() {
+        "SYMMETRIC" | "MIDPLANE" => (-end / 2.0, end / 2.0),
+        _ => (start, end),
+    };
+    let thin = state
+        .resolve_num(&dep_id(&node.deps, "thin_wall"))
+        .unwrap_or(0.0);
+    if cond.starts_with("THROUGH_ALL") || thin > 0.0 {
+        let mut loops: Vec<Vec<Pnt>> = Vec::new();
+        for sid in &shape_ids {
+            match resolve_shape_loop(state, sid, &plane) {
+                Some(l) if l.len() >= 3 => loops.push(l),
+                _ => state.error(format!("Extrusion#{id}: shape {sid} unresolved")),
+            }
+        }
+        if loops.is_empty() {
+            return;
+        }
+        let origin = plane.apply_point(Pnt::origin());
+        let (u, v) = (
+            plane.apply_vector(Pnt::new(1.0, 0.0, 0.0)).normalized(),
+            plane.apply_vector(Pnt::new(0.0, 1.0, 0.0)).normalized(),
+        );
+        let prism = move |loops: &[Vec<Pnt>], a: f64, b: f64| -> Solid {
+            let off = normal * a;
+            let lp: Vec<Vec<Pnt>> = loops
+                .iter()
+                .map(|l| l.iter().map(|p| *p + off).collect())
+                .collect();
+            prism_regions(&lp, normal, normal * (b - a))
+        };
+        // thin feature: only a band `thin` wide inside the outline
+        let inset: Vec<Vec<Pnt>> = if thin > 0.0 {
+            loops[..1]
+                .iter()
+                .map(|l| {
+                    let p2: Vec<[f64; 2]> = l
+                        .iter()
+                        .map(|p| [(*p - origin).dot(u), (*p - origin).dot(v)])
+                        .collect();
+                    let area: f64 = (0..p2.len())
+                        .map(|i| {
+                            let (a, b) = (p2[i], p2[(i + 1) % p2.len()]);
+                            a[0] * b[1] - b[0] * a[1]
+                        })
+                        .sum();
+                    let d = if area >= 0.0 { -thin } else { thin };
+                    ironstream::geom_offset_wire::offset_closed_wire(&p2, d)
+                        .iter()
+                        .map(|q| origin + u * q[0] + v * q[1])
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let build = move |a: f64, b: f64| -> Solid {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let outer = prism(&loops, lo, hi);
+            if inset.is_empty() || inset[0].len() < 3 {
+                return outer;
+            }
+            ironstream::prelude::cut(&outer, &prism(&inset, lo - 1.0, hi + 1.0))
+        };
+        if !cond.starts_with("THROUGH_ALL") {
+            state.operations.insert(
+                id.to_string(),
+                OpResult {
+                    solid: build(start, end),
+                    cut,
+                    shape: OpShape::Other,
+                },
+            );
+            return;
+        }
+        // through all: as deep as the part's body so far reaches
+        let both = cond == "THROUGH_ALL_BOTH";
+        let f = move |body: &Solid| -> Solid {
+            let b = body.bbox();
+            let mut far: f64 = 0.0;
+            for x in [b.min[0], b.max[0]] {
+                for y in [b.min[1], b.max[1]] {
+                    for z in [b.min[2], b.max[2]] {
+                        far = far.max((Pnt::new(x, y, z) - origin).norm());
+                    }
+                }
+            }
+            let depth = far + 1.0;
+            let tool = if both {
+                build(-depth, depth)
+            } else if end < 0.0 {
+                build(start - depth, start)
+            } else {
+                build(start, start + depth)
+            };
+            if cut {
+                ironstream::prelude::cut(body, &tool)
+            } else {
+                fuse(body, &tool)
+            }
+        };
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid: Solid::empty(),
+                cut: false,
+                shape: OpShape::Modify(crate::features::Modifier(std::sync::Arc::new(f))),
+            },
+        );
+        return;
+    }
     let offset = normal * start;
     let vec = normal * (end - start);
     // shape[0] is the outer loop, the rest are holes (foundation / OCCT).
@@ -274,14 +399,7 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         let top: Vec<Pnt> = base.iter().map(|p| c + (*p - c) * f + vec).collect();
         loft_sections(&[base.clone(), top])
     } else {
-        let outer = make_polygon(&loops[0]);
-        let holes: Vec<_> = loops[1..].iter().map(|l| make_polygon(l)).collect();
-        let face = if holes.is_empty() {
-            make_face(outer)
-        } else {
-            Face::with_holes(outer, holes)
-        };
-        make_prism(&face, vec)
+        prism_regions(&loops, normal, vec)
     };
     let mut solid = solid;
     if taper == 0.0 {
@@ -331,6 +449,56 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     state
         .operations
         .insert(id.to_string(), OpResult { solid, cut, shape });
+}
+
+/// Extrude planar loops by `vec`: a loop inside another is that loop's hole,
+/// loops side by side are separate regions (several circles of one sketch).
+fn prism_regions(loops: &[Vec<Pnt>], normal: Pnt, vec: Pnt) -> Solid {
+    let u = normal.any_perpendicular().normalized();
+    let v = normal.cross(u);
+    let flat: Vec<Vec<(f64, f64)>> = loops
+        .iter()
+        .map(|l| l.iter().map(|p| (p.dot(u), p.dot(v))).collect())
+        .collect();
+    let inside = |p: (f64, f64), poly: &[(f64, f64)]| {
+        let mut c = false;
+        let n = poly.len();
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
+                c = !c;
+            }
+        }
+        c
+    };
+    // depth = how many other loops contain loop i (even: outer, odd: hole)
+    let n = loops.len();
+    let depth: Vec<usize> = (0..n)
+        .map(|i| {
+            (0..n)
+                .filter(|&j| j != i && inside(flat[i][0], &flat[j]))
+                .count()
+        })
+        .collect();
+    let mut solids = Vec::new();
+    for i in (0..n).filter(|&i| depth[i] % 2 == 0) {
+        let holes: Vec<_> = (0..n)
+            .filter(|&j| depth[j] == depth[i] + 1 && inside(flat[j][0], &flat[i]))
+            .map(|j| make_polygon(&loops[j]))
+            .collect();
+        let outer = make_polygon(&loops[i]);
+        let face = if holes.is_empty() {
+            make_face(outer)
+        } else {
+            Face::with_holes(outer, holes)
+        };
+        solids.push(make_prism(&face, vec));
+    }
+    if solids.len() == 1 {
+        solids.pop().unwrap()
+    } else {
+        fuse_all(&solids)
+    }
 }
 
 /// `Hole` — a subtractive feature. Handled as a cut prism/cylinder when it
@@ -2006,38 +2174,35 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
             ));
         }
     }
-    // Batch each run of consecutive same-direction operations into ONE
-    // boolean (as castiron does): A op (B u C) equals the sequential form, the
-    // union of disjoint tools is a cheap concatenation, and the body is cut or
-    // fused once instead of being re-fragmented by every stud or hole.
-    let mut ops: Vec<OpResult> = op_ids
-        .iter()
-        .filter_map(|i| state.operations.get(i).cloned())
-        .collect();
-    fold_coaxial_bores(&mut ops, state.mesh_params);
-    fold_threads(&mut ops, state.mesh_params);
+    // Edits split the operation list: an op with `OpShape::Body` replaces the
+    // running body, an `OpShape::Modify` edits it; the plain runs between are
+    // batched.
     let mut body = Solid::empty();
-    let mut i = 0;
-    while i < ops.len() {
-        let is_cut = ops[i].cut;
-        let mut j = i;
-        let mut tools: Vec<Solid> = Vec::new();
-        while j < ops.len() && ops[j].cut == is_cut {
-            tools.push(ops[j].solid.clone());
-            j += 1;
-        }
-        let tool = if tools.len() == 1 {
-            tools.pop().unwrap()
-        } else {
-            fuse_all(&tools)
+    let mut run: Vec<OpResult> = Vec::new();
+    for oid in &op_ids {
+        let Some(op) = state.operations.get(oid).cloned() else {
+            continue;
         };
-        if is_cut {
-            body = cut(&body, &tool);
-        } else {
-            body = fuse(&body, &tool);
+        match &op.shape {
+            OpShape::Body => {
+                run.clear();
+                body = op.solid;
+            }
+            OpShape::Modify(m) => {
+                body = apply_run(body, std::mem::take(&mut run), state.mesh_params);
+                body = (m.0)(&body);
+            }
+            _ => run.push(op),
         }
-        i = j;
+        if std::env::var("ISDAG_DEBUG").is_ok() {
+            eprintln!(
+                "part {name}: after {oid} body vol={:.3} (pending {})",
+                body.volume(),
+                run.len()
+            );
+        }
     }
+    let body = apply_run(body, run, state.mesh_params);
     // No part-frame transform here: every sketch plane already chains through
     // `top_frame` up to the (assembly-positioned) part frame, so operation
     // solids are world-placed. Applying the part frame again put assembly
@@ -2065,6 +2230,41 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
         },
     );
     state.part_order.push(id.to_string());
+}
+
+/// Combine a run of plain operations into `body`: each stretch of
+/// consecutive same-direction operations becomes ONE boolean (as castiron
+/// does): A op (B u C) equals the sequential form, the union of disjoint tools
+/// is a cheap concatenation, and the body is cut or fused once instead of
+/// being re-fragmented by every stud or hole.
+fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams) -> Solid {
+    if ops.is_empty() {
+        return body;
+    }
+    fold_coaxial_bores(&mut ops, mp);
+    fold_threads(&mut ops, mp);
+    let mut i = 0;
+    while i < ops.len() {
+        let is_cut = ops[i].cut;
+        let mut j = i;
+        let mut tools: Vec<Solid> = Vec::new();
+        while j < ops.len() && ops[j].cut == is_cut {
+            tools.push(ops[j].solid.clone());
+            j += 1;
+        }
+        let tool = if tools.len() == 1 {
+            tools.pop().unwrap()
+        } else {
+            fuse_all(&tools)
+        };
+        if is_cut {
+            body = cut(&body, &tool);
+        } else {
+            body = fuse(&body, &tool);
+        }
+        i = j;
+    }
+    body
 }
 
 // ===================================================================
