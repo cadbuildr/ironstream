@@ -11,6 +11,11 @@ DXF export (`CompileResult::flat_patterns` + `dxf::write_dxf`, the OCCT
 adapter's file) and the viewer's geometry diff (`diff::diff`: added / removed /
 common between two versions). `tests/dxf_diff.rs` checks both against replicad.
 
+Feature picking (`pick`, `Compiler::feature_history`): which operation of a part produced the
+surface at a point, with the rule of the Replicad adapter's `FeaturePicker`
+(`tests/pick.rs` runs its fixtures). Per-face / per-edge topology of a part's
+mesh for viewers is `ironstream::face_topology`.
+
 ## Tags
 
 cad, rust, kernel, dag, iou

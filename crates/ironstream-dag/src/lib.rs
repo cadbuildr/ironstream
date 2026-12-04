@@ -27,6 +27,7 @@ pub mod features;
 pub mod instance;
 pub mod iou;
 pub mod nodes;
+pub mod pick;
 pub mod state;
 pub mod step_read;
 pub mod thread;
@@ -96,6 +97,16 @@ impl Compiler {
                 .values()
                 .map(|o| mesh(&o.solid))
                 .sum::<usize>()
+    }
+
+    /// Part `part_id`'s body after each of its operations (for feature
+    /// picking, see [`pick`]). Reuses and fills the operation cache.
+    pub fn feature_history(
+        &mut self,
+        input: &dag::CompilerInputDag,
+        part_id: &str,
+    ) -> Option<pick::FeatureHistory> {
+        pick::feature_history(input, part_id, self.mesh_params, &mut self.op_cache)
     }
 
     pub fn clear(&mut self) {
