@@ -3024,7 +3024,29 @@ pub fn compile(input: &CompilerInputDag, state: &mut State) {
         }
     }
     state.preexisting_parts = state.part_cache.keys().copied().collect();
-    state.plan = instance::plan(input, &names, &state.preexisting_parts);
+    // Part shapes the compile does not hold may still be known outside it
+    // (`State::part_source`): fetched here, they are placed like held ones.
+    let mut source = state.part_source.take();
+    let mut fetched: std::collections::HashMap<instance::Key, Solid> = Default::default();
+    let held = &state.preexisting_parts;
+    let plan = instance::plan(input, &names, &mut |key| {
+        if held.contains(&key) || fetched.contains_key(&key) {
+            return true;
+        }
+        match source.as_mut().and_then(|fetch| fetch(key)) {
+            Some(solid) => {
+                fetched.insert(key, solid);
+                true
+            }
+            None => false,
+        }
+    });
+    state.plan = plan;
+    state.part_source = source;
+    for (key, solid) in fetched {
+        state.preexisting_parts.insert(key);
+        state.part_cache.insert(key, solid);
+    }
     for id in input.topo_order() {
         let Some(node) = input.node(&id) else {
             continue;

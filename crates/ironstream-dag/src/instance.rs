@@ -17,12 +17,16 @@
 //! are left out of the keys (each part still reports its own name; the viewer
 //! reads materials per part).
 
-use crate::dag::{dep_id, CompilerInputDag};
+use crate::dag::{dep_id, hash_value, CompilerInputDag};
 use ironstream::prelude::*;
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 
 pub type Key = u128;
+
+/// Version of the key encoding below. Part of the namespace of the on-disk
+/// cache (see [`crate::session`]): bump it when what a key covers changes.
+pub const KEY_VERSION: &str = "ik2";
 
 /// Node types whose `name` / `display` dependencies are labels only.
 const LABELLED: &[&str] = &["Frame", "Plane", "Sketch", "Part", "PartRoot", "Anchor"];
@@ -55,14 +59,52 @@ pub const SOLID_OPS: &[&str] = &[
     "BooleanOperation",
 ];
 
-fn h128<T: Hash + ?Sized>(v: &T) -> Key {
-    let mut a = std::collections::hash_map::DefaultHasher::new();
-    0u8.hash(&mut a);
-    v.hash(&mut a);
-    let mut b = std::collections::hash_map::DefaultHasher::new();
-    1u8.hash(&mut b);
-    v.hash(&mut b);
-    ((a.finish() as u128) << 64) | b.finish() as u128
+/// The hash behind every key: SHA-256 over an explicit byte encoding, cut to
+/// 128 bits. The same on every build, toolchain and platform, because the keys
+/// also name the files of the on-disk cache (`std`'s hashers promise neither).
+struct KeyHash(Sha256);
+
+impl KeyHash {
+    fn new(what: &str) -> Self {
+        let mut h = Self(Sha256::new());
+        h.text(what);
+        h
+    }
+
+    fn count(&mut self, n: usize) {
+        self.0.update((n as u64).to_be_bytes());
+    }
+
+    fn text(&mut self, s: &str) {
+        self.count(s.len());
+        self.0.update(s.as_bytes());
+    }
+
+    /// Dependency fields: name, then the keys of the nodes it points at.
+    fn children(&mut self, children: &[(String, Vec<Key>)]) {
+        self.count(children.len());
+        for (field, keys) in children {
+            self.text(field);
+            self.count(keys.len());
+            for k in keys {
+                self.0.update(k.to_be_bytes());
+            }
+        }
+    }
+
+    fn finish(self) -> Key {
+        let digest = self.0.finalize();
+        let mut head = [0u8; 16];
+        head.copy_from_slice(&digest[..16]);
+        u128::from_be_bytes(head)
+    }
+}
+
+/// The key of a fixed marker (`<part-frame>`, `<missing>` + id, ...).
+fn marker(what: &str, id: &str) -> Key {
+    let mut h = KeyHash::new(what);
+    h.text(id);
+    h.finish()
 }
 
 struct Hashing<'a> {
@@ -94,20 +136,20 @@ impl<'a> Hashing<'a> {
 
     fn key(&mut self, id: &str) -> Key {
         if Some(id) == self.part_frame {
-            return h128("<part-frame>");
+            return marker("<part-frame>", "");
         }
         if let Some(k) = self.memo.get(id) {
             return *k;
         }
         let Some(node) = self.input.node(id) else {
-            return h128(&("<missing>", id));
+            return marker("<missing>", id);
         };
         // provisional entry: breaks (invalid) cycles
-        self.memo.insert(id.to_string(), h128(&("<cycle>", id)));
+        self.memo.insert(id.to_string(), marker("<cycle>", id));
         self.closure.push(id.to_string());
         let tn = self.input.type_name_of(node, self.names);
         if APPEARANCE.contains(&tn.as_str()) {
-            let k = h128("<appearance>");
+            let k = marker("<appearance>", "");
             self.memo.insert(id.to_string(), k);
             return k;
         }
@@ -135,8 +177,11 @@ impl<'a> Hashing<'a> {
                 children.push((k.clone(), keys));
             }
         }
-        let params = serde_json::to_string(&node.params).unwrap_or_default();
-        let k = h128(&(tn.as_str(), params.as_str(), &children));
+        let mut h = KeyHash::new("node");
+        h.text(&tn);
+        hash_value(&node.params, &mut h.0);
+        h.children(&children);
+        let k = h.finish();
         self.memo.insert(id.to_string(), k);
         k
     }
@@ -160,10 +205,13 @@ pub struct Plan {
     pub op_keys: HashMap<String, Key>,
 }
 
+/// `cached` says whether the part-local solid of a part key is at hand (held
+/// from an earlier compile, or fetched now from a cache that outlives the
+/// process). It is asked at most once per key that is not.
 pub fn plan(
     input: &CompilerInputDag,
     names: &HashMap<u32, String>,
-    cached_parts: &HashSet<Key>,
+    cached: &mut dyn FnMut(Key) -> bool,
 ) -> Plan {
     let mut plan = Plan::default();
     let order = input.topo_order();
@@ -209,11 +257,14 @@ pub fn plan(
                 children.push((k.clone(), keys));
             }
         }
-        let key = h128(&("part", tn.as_str(), &children));
+        let mut kh = KeyHash::new("part");
+        kh.text(&tn);
+        kh.children(&children);
+        let key = kh.finish();
         let instanceable = frame.is_some() && h.relative;
         let role = if !instanceable {
             None
-        } else if cached_parts.contains(&key) || first_built.contains(&key) {
+        } else if first_built.contains(&key) || cached(key) {
             Some(Role::Reuse(key))
         } else {
             first_built.insert(key);

@@ -24,10 +24,14 @@ pub mod dag;
 pub mod diff;
 pub mod dxf;
 pub mod features;
+pub mod handle;
 pub mod instance;
 pub mod iou;
 pub mod nodes;
 pub mod pick;
+// The session keeps its cache on disk and times its work: not for the browser.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session;
 pub mod state;
 pub mod step_read;
 pub mod thread;

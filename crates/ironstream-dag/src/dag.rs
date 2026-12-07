@@ -151,3 +151,201 @@ pub fn dep_ids(deps: &serde_json::Value, key: &str) -> Vec<String> {
         _ => Vec::new(),
     }
 }
+
+/// Feed `v` to `h` in a canonical form: object keys in byte order, and a
+/// number by its value (`2` and `2.0` are the same number), so two DAGs that
+/// differ only in key order or number spelling hash alike.
+pub fn hash_value(v: &serde_json::Value, h: &mut sha2::Sha256) {
+    use serde_json::Value;
+    use sha2::Digest;
+    fn text(h: &mut sha2::Sha256, s: &str) {
+        h.update((s.len() as u64).to_be_bytes());
+        h.update(s.as_bytes());
+    }
+    match v {
+        Value::Null => h.update([0u8]),
+        Value::Bool(false) => h.update([1u8]),
+        Value::Bool(true) => h.update([2u8]),
+        Value::Number(n) => {
+            // An integer a double cannot hold keeps its digits.
+            let exact = |x: f64| x.abs() <= 9_007_199_254_740_992.0;
+            match n.as_f64() {
+                Some(x) if n.is_f64() || exact(x) => {
+                    h.update([3u8]);
+                    h.update((if x == 0.0 { 0.0 } else { x }).to_bits().to_be_bytes());
+                }
+                _ => {
+                    h.update([7u8]);
+                    text(h, &n.to_string());
+                }
+            }
+        }
+        Value::String(s) => {
+            h.update([4u8]);
+            text(h, s);
+        }
+        Value::Array(items) => {
+            h.update([5u8]);
+            h.update((items.len() as u64).to_be_bytes());
+            for item in items {
+                hash_value(item, h);
+            }
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            h.update([6u8]);
+            h.update((keys.len() as u64).to_be_bytes());
+            for k in keys {
+                text(h, k);
+                hash_value(&map[k], h);
+            }
+        }
+    }
+}
+
+/// Dependency field that stamps a node with the library it came from:
+/// provenance, not geometry. No handler reads it.
+pub const LIBRARY_DEP: &str = "library";
+
+/// A DAG under short node ids, and the way back to the caller's ids.
+pub struct Compact {
+    pub dag: CompilerInputDag,
+    /// Short id `n<i>` → caller id, by index.
+    pub ids: Vec<String>,
+}
+
+impl Compact {
+    /// The caller's id of node `short` (`short` itself when it is not ours).
+    pub fn caller_id<'a>(&'a self, short: &'a str) -> &'a str {
+        short
+            .strip_prefix('n')
+            .and_then(|i| i.parse::<usize>().ok())
+            .and_then(|i| self.ids.get(i))
+            .map_or(short, String::as_str)
+    }
+}
+
+impl CompilerInputDag {
+    /// SHA-256 over everything in the DAG (the root, and every node's id, type
+    /// name, params and deps), in a canonical form. Two DAGs with the same key
+    /// build to the same parts under the same node ids.
+    pub fn content_key(&self) -> [u8; 32] {
+        use sha2::Digest;
+        let names = self.type_names();
+        let mut h = sha2::Sha256::new();
+        let text = |h: &mut sha2::Sha256, s: &str| {
+            h.update((s.len() as u64).to_be_bytes());
+            h.update(s.as_bytes());
+        };
+        text(&mut h, "ironstream-dag content");
+        text(&mut h, &self.root_node_id);
+        h.update((self.dag.len() as u64).to_be_bytes());
+        for (id, node) in &self.dag {
+            text(&mut h, id);
+            text(&mut h, &self.type_name_of(node, &names));
+            hash_value(&node.params, &mut h);
+            hash_value(&node.deps, &mut h);
+        }
+        h.finalize().into()
+    }
+
+    /// The nodes reachable from the root, under short ids (`n0` is the root)
+    /// and without `library` stamps. The walk keys many maps by node id; the
+    /// 64-character hashes Foundation uses as ids would be hashed and cloned
+    /// at every lookup. `None` when the DAG has no root node.
+    pub fn compact(&self) -> Option<Compact> {
+        self.dag.get(&self.root_node_id)?;
+        let kept = |node: &'_ DagNode| -> Vec<(String, serde_json::Value)> {
+            node.deps
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| k.as_str() != LIBRARY_DEP)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        fn refs<'a>(
+            v: &'a serde_json::Value,
+            dag: &'a BTreeMap<String, DagNode>,
+            out: &mut Vec<&'a str>,
+        ) {
+            match v {
+                serde_json::Value::String(s) => {
+                    if let Some((id, _)) = dag.get_key_value(s) {
+                        out.push(id);
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|x| refs(x, dag, out)),
+                _ => {}
+            }
+        }
+
+        // Reachable nodes, depth first from the root.
+        let mut index: HashMap<&str, usize> = HashMap::with_capacity(self.dag.len());
+        let mut order: Vec<&str> = Vec::with_capacity(self.dag.len());
+        let mut stack: Vec<&str> = vec![self.dag.get_key_value(&self.root_node_id)?.0];
+        while let Some(id) = stack.pop() {
+            if index.contains_key(id) {
+                continue;
+            }
+            index.insert(id, order.len());
+            order.push(id);
+            let node = &self.dag[id];
+            let mut children = Vec::new();
+            if let Some(deps) = node.deps.as_object() {
+                for (k, v) in deps {
+                    if k != LIBRARY_DEP {
+                        refs(v, &self.dag, &mut children);
+                    }
+                }
+            }
+            stack.extend(children.into_iter().rev());
+        }
+
+        fn renamed(v: serde_json::Value, index: &HashMap<&str, usize>) -> serde_json::Value {
+            match v {
+                serde_json::Value::String(s) => match index.get(s.as_str()) {
+                    Some(i) => serde_json::Value::String(format!("n{i}")),
+                    None => serde_json::Value::String(s),
+                },
+                serde_json::Value::Array(items) => {
+                    serde_json::Value::Array(items.into_iter().map(|x| renamed(x, index)).collect())
+                }
+                other => other,
+            }
+        }
+
+        let names = self.type_names();
+        let mut dag = BTreeMap::new();
+        let mut serializable_nodes = BTreeMap::new();
+        for (i, id) in order.iter().enumerate() {
+            let node = &self.dag[*id];
+            if let Some(name) = names.get(&node.type_id) {
+                serializable_nodes.insert(name.clone(), node.type_id);
+            }
+            let deps: serde_json::Map<String, serde_json::Value> = kept(node)
+                .into_iter()
+                .map(|(k, v)| (k, renamed(v, &index)))
+                .collect();
+            dag.insert(
+                format!("n{i}"),
+                DagNode {
+                    id: None,
+                    type_id: node.type_id,
+                    deps: serde_json::Value::Object(deps),
+                    params: node.params.clone(),
+                },
+            );
+        }
+        Some(Compact {
+            dag: CompilerInputDag {
+                dag,
+                root_node_id: "n0".to_string(),
+                serializable_nodes,
+                version: self.version.clone(),
+            },
+            ids: order.into_iter().map(String::from).collect(),
+        })
+    }
+}

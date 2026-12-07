@@ -184,6 +184,10 @@ pub struct State {
     pub used_ops: HashSet<crate::instance::Key>,
     /// Part keys that were already cached when this compile started.
     pub preexisting_parts: HashSet<crate::instance::Key>,
+    /// Where the part-local solid of a part key comes from when `part_cache`
+    /// does not hold it: a cache that outlives the process (see
+    /// [`crate::session`]). Asked once per such key, before the walk.
+    pub part_source: Option<PartSource>,
     pub stats: CompileStats,
     /// node id -> type name (for error messages).
     pub type_of: HashMap<String, String>,
@@ -203,6 +207,9 @@ pub struct State {
     /// instanced part reuses its source's pattern; its ops are not built).
     pub flat_cache: HashMap<crate::instance::Key, FlatPatternRef>,
 }
+
+/// Looks a part key up outside the compile (see [`State::part_source`]).
+pub type PartSource = Box<dyn FnMut(crate::instance::Key) -> Option<Solid>>;
 
 /// A shared sheet-metal flat pattern (see [`crate::nodes::sheet_metal::FlatPattern`]).
 pub type FlatPatternRef = std::sync::Arc<crate::nodes::sheet_metal::FlatPattern>;
