@@ -5,8 +5,9 @@
 //! identical drilled plates (`rack`), the same rack with one plate lifted
 //! (`rack_moved`) or one plate with a wider hole (`rack_edited`), and a plate
 //! with seven holes whose last hole is drawn on its own sketch or on the
-//! plate's (`drilled_*`), at two diameters. A "new process" is a new
-//! `Session` on the same cache directory.
+//! plate's (`drilled_*`), at two diameters, and a rack whose middle plate
+//! has a hole of radius zero, which the kernel cannot build (`rack_broken`).
+//! A "new process" is a new `Session` on the same cache directory.
 
 use ironstream_dag::dag::CompilerInputDag;
 use ironstream_dag::session::{Build, Options, Session};
@@ -162,6 +163,74 @@ fn an_edit_rebuilds_the_operations_it_reaches() {
     assert_eq!((shared.stats.ops_built, shared.stats.ops_cached), (8, 0));
 }
 
+/// A feature the kernel could not build is reported by every build of that
+/// DAG: nothing of a build with errors is kept, in memory or on disk.
+#[test]
+fn a_failed_feature_is_reported_every_time() {
+    let dir = cache("broken");
+    let input = dag("rack_broken");
+    let mut session = on(&dir);
+    let first = session.build(&input, Some("broken-v1")).unwrap();
+    assert!(!first.errors.is_empty());
+    assert_eq!(first.instances.len(), 3);
+    // errors name nodes by the caller's ids, as a plain compile does
+    let plain = ironstream_dag::compile(&input, Default::default());
+    assert_eq!(first.errors, plain.errors);
+
+    // the same session: again, and after builds answered from manifests
+    for _ in 0..2 {
+        let again = session.build(&input, Some("broken-v1")).unwrap();
+        assert!(!again.stats.from_manifest);
+        assert_eq!(again.errors, first.errors);
+        assert!(session.build(&dag("rack"), None).unwrap().errors.is_empty());
+        assert!(session.build(&dag("rack"), None).unwrap().stats.from_manifest);
+    }
+    assert!(session.lookup("broken-v1").is_none());
+
+    // the next process: no stored build, and no stored part without its error
+    let mut later = on(&dir);
+    assert!(later.lookup("broken-v1").is_none());
+    let rebuilt = later.build(&input, Some("broken-v1")).unwrap();
+    assert_eq!(rebuilt.errors, first.errors);
+    assert!(close(rebuilt.volume(), first.volume()));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A part made by a build that was not stored is written by the build that
+/// is: a stored build never names a part file that does not exist.
+#[test]
+fn a_stored_build_has_all_its_parts_on_disk() {
+    let dir = cache("complete");
+    let mut session = on(&dir);
+    session.build(&dag("rack_broken"), None).unwrap();
+    let good = session.build(&dag("rack"), None).unwrap();
+    assert!(good.errors.is_empty());
+
+    let later = on(&dir).build(&dag("rack"), None).unwrap();
+    assert!(later.stats.from_manifest);
+    assert_eq!(later.stl(), good.stl());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A cache directory that cannot be used costs the cache, never the build.
+#[test]
+fn an_unusable_cache_directory_does_not_fail_a_build() {
+    let file = cache("not-a-directory");
+    std::fs::write(&file, b"in the way").unwrap();
+    let mut session = on(&file);
+    assert!(session.cache_error().is_some());
+    let build = session.build(&dag("rack"), None).unwrap();
+    assert!(build.errors.is_empty());
+    assert_eq!(build.instances.len(), 3);
+    // in memory it still remembers
+    assert!(session.build(&dag("rack"), None).unwrap().stats.from_manifest);
+    std::fs::remove_file(&file).unwrap();
+
+    let dir = cache("usable");
+    assert!(on(&dir).cache_error().is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn another_tolerance_is_another_cache() {
     let dir = cache("tolerance");
@@ -230,7 +299,8 @@ fn a_session_builds_what_a_compile_builds() {
             let what = file.display();
             assert_eq!(names(&cold), expected, "{what}");
             assert!(close(cold.volume(), volume), "{what}: {} vs {volume}", cold.volume());
-            assert_eq!(cold.errors.len(), plain.errors.len(), "{what}: {:?}", cold.errors);
+            // the same messages, under the caller's node ids
+            assert_eq!(cold.errors, plain.errors, "{what}");
             assert_eq!(cold.unsupported, plain.unsupported, "{what}");
 
             let warm = on(&dir).build(&input, None).unwrap();

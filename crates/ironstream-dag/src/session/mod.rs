@@ -156,6 +156,8 @@ pub struct Session {
     mesh_params: MeshParams,
     namespace: String,
     store: Option<Store>,
+    /// Why the cache on disk is not in use, when one was asked for.
+    cache_error: Option<String>,
     // What `crate::Compiler` keeps between compiles.
     part_cache: HashMap<PartKey, Solid>,
     op_cache: HashMap<PartKey, OpResult>,
@@ -223,24 +225,24 @@ impl Session {
             None => MeshParams::default(),
         };
         let namespace = namespace(&mesh_params);
-        let store = match &options.cache_dir {
-            Some(dir) => {
-                let max = if options.max_cache_bytes == 0 {
-                    DEFAULT_MAX_BYTES
-                } else {
-                    options.max_cache_bytes
-                };
-                Some(
-                    Store::open(dir, &namespace, max)
-                        .map_err(|e| format!("geometry cache {}: {e}", dir.display()))?,
-                )
-            }
-            None => None,
-        };
+        // A cache directory that cannot be used (read-only home, full disk)
+        // costs the cache, not the build.
+        let mut cache_error = None;
+        let store = options.cache_dir.as_ref().and_then(|dir| {
+            let max = if options.max_cache_bytes == 0 {
+                DEFAULT_MAX_BYTES
+            } else {
+                options.max_cache_bytes
+            };
+            Store::open(dir, &namespace, max)
+                .map_err(|e| cache_error = Some(format!("geometry cache {}: {e}", dir.display())))
+                .ok()
+        });
         Ok(Self {
             mesh_params,
             namespace,
             store,
+            cache_error,
             part_cache: HashMap::new(),
             op_cache: HashMap::new(),
             flat_cache: HashMap::new(),
@@ -254,6 +256,29 @@ impl Session {
 
     pub fn namespace(&self) -> &str {
         &self.namespace
+    }
+
+    /// Why this session keeps its cache in memory only although a directory
+    /// was given: it could not be opened, or a write to it failed.
+    pub fn cache_error(&self) -> Option<&str> {
+        self.cache_error.as_deref()
+    }
+
+    /// Write this build to disk. The first failure turns the disk cache off
+    /// for the rest of the session: the build itself is done.
+    fn persist(&mut self, id: &MeshKey, manifest: &Manifest, meshes: &[Arc<PartMesh>]) {
+        let Some(store) = &self.store else { return };
+        // Every mesh the manifest names, not only the ones made just now: one
+        // made by a build that was not stored is still only in memory.
+        let written = meshes
+            .iter()
+            .filter(|m| !store.has_part(&m.key))
+            .try_for_each(|m| store.save_part(m))
+            .and_then(|()| store.save_build(id, manifest));
+        if let Err(e) = written {
+            self.cache_error = Some(format!("geometry cache: {e}"));
+            self.store = None;
+        }
     }
 
     /// Forget everything held in memory (the disk cache stays).
@@ -477,7 +502,6 @@ impl Session {
         let t = Instant::now();
         let mut meshes: Vec<Arc<PartMesh>> = Vec::new();
         let mut index: HashMap<MeshKey, usize> = HashMap::new();
-        let mut fresh: Vec<Arc<PartMesh>> = Vec::new();
         let mut instances = Vec::with_capacity(state.part_order.len());
         for short in &state.part_order {
             let Some(part) = state.parts.get(short) else {
@@ -501,7 +525,6 @@ impl Session {
                             };
                             let m = Arc::new(PartMesh::from_solid(key, part_key, local));
                             self.meshes.insert(key, m.clone());
-                            fresh.push(m.clone());
                             m
                         }
                     };
@@ -513,7 +536,6 @@ impl Session {
                     let key = sha(&[b"world", &id, node_id.as_bytes()]);
                     let m = Arc::new(PartMesh::from_solid(key, 0, &part.solid));
                     self.meshes.insert(key, m.clone());
-                    fresh.push(m.clone());
                     (m, IDENTITY)
                 }
             };
@@ -521,9 +543,15 @@ impl Session {
                 meshes.push(mesh.clone());
                 meshes.len() - 1
             });
+            // A part without a name is called after its node: the caller's.
+            let name = if part.name == format!("part_{}", part.node_id) {
+                format!("part_{node_id}")
+            } else {
+                part.name.clone()
+            };
             instances.push(Instance {
                 node_id,
-                name: part.name.clone(),
+                name,
                 mesh: at,
                 transform,
             });
@@ -532,8 +560,17 @@ impl Session {
         stats.distinct_meshes = meshes.len();
         self.retain_meshes(index.keys().copied().collect());
 
-        // A build with errors may hold half-built parts: it is not stored.
-        if state.errors.is_empty() {
+        // A build with errors may hold half-built parts. It is not stored, and
+        // nothing of it is kept: a part or an operation left in the caches
+        // would be placed by the next build without its error.
+        let errors: Vec<String> = state
+            .errors
+            .iter()
+            .map(|e| compact.as_ref().map_or_else(|| e.clone(), |c| c.caller_text(e)))
+            .collect();
+        if !errors.is_empty() {
+            self.clear();
+        } else {
             let manifest = Arc::new(Manifest {
                 instances: instances
                     .iter()
@@ -546,16 +583,7 @@ impl Session {
                     .collect(),
                 unsupported: state.unsupported.clone(),
             });
-            if let Some(store) = &self.store {
-                for m in &fresh {
-                    store
-                        .save_part(m)
-                        .map_err(|e| format!("geometry cache: {e}"))?;
-                }
-                store
-                    .save_build(&id, &manifest)
-                    .map_err(|e| format!("geometry cache: {e}"))?;
-            }
+            self.persist(&id, &manifest, &meshes);
             self.remember(id, manifest);
         }
         stats.store_us += micros(t);
@@ -563,7 +591,7 @@ impl Session {
         Ok(Build {
             meshes,
             instances,
-            errors: state.errors,
+            errors,
             unsupported: state.unsupported,
             stats,
         })

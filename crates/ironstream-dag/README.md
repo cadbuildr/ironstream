@@ -38,13 +38,19 @@ parts' own coordinates plus one placement per part, and keeps what it built.
 
 Disk layout: `<cache>/v1/<namespace>/{parts,builds}/<kk>/<key>`. The namespace
 is a hash of the cache format, the key version (`instance::KEY_VERSION`), a
-fingerprint of the kernel sources (`build.rs`) and the tessellation settings,
+fingerprint of the kernel sources and embedded fonts (`build.rs`) and the
+tessellation settings,
 so a change of any of them starts an empty cache and nothing has to be cleared
 by hand. Writes are atomic (temp file + rename); a damaged file is a miss. The
 directory is pruned by last use once a day down to its budget (2 GiB by
 default). A cached part is a triangle mesh and its volume: it has no exact
-faces, so `Session::step` always builds from scratch. A build with kernel
-errors is returned and not stored.
+faces, so `Session::step` always builds from scratch.
+
+A build with kernel errors is returned and nothing of it is kept, in memory or
+on disk: every build of that DAG reports the errors again, under the caller's
+node ids. A cache directory that cannot be opened or written turns the disk
+cache off for the session (`Session::cache_error` says why); it never fails a
+build.
 
 ### DAG handle (`handle`)
 

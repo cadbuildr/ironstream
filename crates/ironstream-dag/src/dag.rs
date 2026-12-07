@@ -168,9 +168,11 @@ pub fn hash_value(v: &serde_json::Value, h: &mut sha2::Sha256) {
         Value::Bool(true) => h.update([2u8]),
         Value::Number(n) => {
             // An integer a double cannot hold keeps its digits.
-            let exact = |x: f64| x.abs() <= 9_007_199_254_740_992.0;
+            let exact = n.is_f64()
+                || n.as_i64().is_some_and(|i| i.unsigned_abs() <= 1 << 53)
+                || n.as_u64().is_some_and(|u| u <= 1 << 53);
             match n.as_f64() {
-                Some(x) if n.is_f64() || exact(x) => {
+                Some(x) if exact => {
                     h.update([3u8]);
                     h.update((if x == 0.0 { 0.0 } else { x }).to_bits().to_be_bytes());
                 }
@@ -223,6 +225,34 @@ impl Compact {
             .and_then(|i| i.parse::<usize>().ok())
             .and_then(|i| self.ids.get(i))
             .map_or(short, String::as_str)
+    }
+
+    /// `text` with every short id in it replaced by the caller's: the kernel
+    /// names nodes in its error messages.
+    pub fn caller_text(&self, text: &str) -> String {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
+            if end == 0 {
+                let c = rest.chars().next().expect("rest is not empty");
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            } else {
+                // `n12`, or the default name of a part: `part_n12`.
+                let token = &rest[..end];
+                match token.strip_prefix("part_") {
+                    Some(id) if self.caller_id(id) != id => {
+                        out.push_str("part_");
+                        out.push_str(self.caller_id(id));
+                    }
+                    _ => out.push_str(self.caller_id(token)),
+                }
+                rest = &rest[end..];
+            }
+        }
+        out
     }
 }
 
@@ -347,5 +377,44 @@ impl CompilerInputDag {
             },
             ids: order.into_iter().map(String::from).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest;
+
+    fn hashed(json: &str) -> Vec<u8> {
+        let mut h = sha2::Sha256::new();
+        hash_value(&serde_json::from_str(json).unwrap(), &mut h);
+        h.finalize().to_vec()
+    }
+
+    #[test]
+    fn a_number_hashes_by_value_and_a_big_integer_by_its_digits() {
+        assert_eq!(hashed("2"), hashed("2.0"));
+        assert_eq!(hashed("0"), hashed("-0.0"));
+        assert_ne!(hashed("2"), hashed("2.5"));
+        // 2^53 + 1 is not a double: it must not hash as 2^53
+        assert_ne!(hashed("9007199254740993"), hashed("9007199254740992"));
+        assert_ne!(hashed("-9007199254740993"), hashed("-9007199254740992"));
+        assert_eq!(hashed("9007199254740992"), hashed("9007199254740992.0"));
+    }
+
+    #[test]
+    fn errors_come_back_under_the_callers_ids() {
+        let input = CompilerInputDag::from_json(
+            r#"{"rootNodeId":"root","serializableNodes":{"A":0},"DAG":{
+                "root":{"type":0,"params":{},"deps":{"child":"long-id-of-the-child"}},
+                "long-id-of-the-child":{"type":0,"params":{},"deps":{}}}}"#,
+        )
+        .unwrap();
+        let compact = input.compact().unwrap();
+        assert_eq!(compact.caller_id("n1"), "long-id-of-the-child");
+        assert_eq!(
+            compact.caller_text("Extrusion#n1: shape n0 unresolved (in part part_n1, n=3, n7)"),
+            "Extrusion#long-id-of-the-child: shape root unresolved (in part part_long-id-of-the-child, n=3, n7)"
+        );
     }
 }

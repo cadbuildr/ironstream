@@ -15,6 +15,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use super::mesh::{hex, MeshKey as Key, PartMesh};
@@ -200,9 +201,25 @@ impl Store {
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let dir = path.parent().expect("cache file has a parent");
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{}.{}.tmp", std::process::id(), path.file_name().and_then(|n| n.to_str()).unwrap_or("entry")));
-        let mut f = File::create(&tmp)?;
-        f.write_all(bytes)?;
+        // A name no other writer of this key has: processes in two containers
+        // can share a pid, two sessions in one process share it for sure.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let tmp = dir.join(format!(
+            ".{}.{}.{}.{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed),
+            nanos,
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("entry")
+        ));
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        if let Err(e) = f.write_all(bytes) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         drop(f);
         fs::rename(&tmp, path).map_err(|e| {
             let _ = fs::remove_file(&tmp);
