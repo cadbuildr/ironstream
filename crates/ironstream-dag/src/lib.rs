@@ -19,11 +19,21 @@
 // in the arc/winding math.
 #![allow(clippy::manual_range_contains)]
 
+pub mod construction;
 pub mod dag;
+pub mod diff;
+pub mod dxf;
+pub mod features;
+pub mod handle;
 pub mod instance;
 pub mod iou;
 pub mod nodes;
+pub mod pick;
+// The session keeps its cache on disk and times its work: not for the browser.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod session;
 pub mod state;
+pub mod step_read;
 pub mod thread;
 
 use ironstream::prelude::MeshParams;
@@ -35,6 +45,11 @@ pub struct CompileResult {
     pub errors: Vec<String>,
     pub unsupported: Vec<String>,
     pub stats: CompileStats,
+    /// Part node id -> sheet-metal flat pattern, for the parts that have one
+    /// (see [`dxf`]); `dxf::write_dxf` writes it.
+    pub flat_patterns: std::collections::HashMap<String, state::FlatPatternRef>,
+    /// Frames, planes and the root sketch's preview (see [`construction`]).
+    pub construction: construction::Construction,
 }
 
 /// A compiler that keeps its part and operation caches between compiles, so
@@ -47,6 +62,7 @@ pub struct Compiler {
     op_cache: std::collections::HashMap<instance::Key, state::OpResult>,
     prev_parts: std::collections::HashSet<instance::Key>,
     prev_ops: std::collections::HashSet<instance::Key>,
+    flat_cache: std::collections::HashMap<instance::Key, state::FlatPatternRef>,
 }
 
 impl Compiler {
@@ -57,6 +73,7 @@ impl Compiler {
             op_cache: Default::default(),
             prev_parts: Default::default(),
             prev_ops: Default::default(),
+            flat_cache: Default::default(),
         }
     }
 
@@ -86,11 +103,22 @@ impl Compiler {
                 .sum::<usize>()
     }
 
+    /// Part `part_id`'s body after each of its operations (for feature
+    /// picking, see [`pick`]). Reuses and fills the operation cache.
+    pub fn feature_history(
+        &mut self,
+        input: &dag::CompilerInputDag,
+        part_id: &str,
+    ) -> Option<pick::FeatureHistory> {
+        pick::feature_history(input, part_id, self.mesh_params, &mut self.op_cache)
+    }
+
     pub fn clear(&mut self) {
         self.part_cache.clear();
         self.op_cache.clear();
         self.prev_parts.clear();
         self.prev_ops.clear();
+        self.flat_cache.clear();
     }
 
     pub fn compile(&mut self, input: &dag::CompilerInputDag) -> CompileResult {
@@ -98,6 +126,7 @@ impl Compiler {
         state.mesh_params = self.mesh_params;
         state.part_cache = std::mem::take(&mut self.part_cache);
         state.op_cache = std::mem::take(&mut self.op_cache);
+        state.flat_cache = std::mem::take(&mut self.flat_cache);
         nodes::compile(input, &mut state);
 
         // Keep what this compile and the one before used: an edit and its
@@ -110,8 +139,13 @@ impl Compiler {
         self.op_cache = std::mem::take(&mut state.op_cache);
         self.op_cache
             .retain(|k, _| used_ops.contains(k) || self.prev_ops.contains(k));
+        self.flat_cache = std::mem::take(&mut state.flat_cache);
+        let parts_kept = &self.part_cache;
+        self.flat_cache.retain(|k, _| parts_kept.contains_key(k));
         self.prev_parts = used_parts;
         self.prev_ops = used_ops;
+
+        let construction = construction::collect(input, &state);
 
         // Preserve discovery order of parts.
         let parts = state
@@ -125,6 +159,8 @@ impl Compiler {
             errors: state.errors,
             unsupported: state.unsupported,
             stats: state.stats,
+            flat_patterns: state.flat_patterns,
+            construction,
         }
     }
 }

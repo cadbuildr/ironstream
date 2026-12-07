@@ -206,8 +206,16 @@ impl Dbrep {
 mod tests {
     use super::*;
 
+    // The shape store and the parameters are process-wide; serialise the
+    // tests that read or write them so parallel test threads don't race.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn test_set_and_get_shape() {
+        let _g = lock();
         Dbrep::clear();
         let shape = TopodsShape::new(ShapeType::Face, "test_face");
         Dbrep::set("myface", shape.clone());
@@ -218,6 +226,7 @@ mod tests {
 
     #[test]
     fn test_get_nonexistent_shape() {
+        let _g = lock();
         Dbrep::clear();
         let shape = Dbrep::get("nonexistent", ShapeType::Shape, false);
         assert!(shape.is_null());
@@ -225,6 +234,7 @@ mod tests {
 
     #[test]
     fn test_shape_type_filter() {
+        let _g = lock();
         Dbrep::clear();
         let shape = TopodsShape::new(ShapeType::Edge, "myedge");
         Dbrep::set("myedge", shape);
@@ -238,6 +248,7 @@ mod tests {
 
     #[test]
     fn test_get_existing() {
+        let _g = lock();
         Dbrep::clear();
         let shape = TopodsShape::new(ShapeType::Solid, "mysolid");
         Dbrep::set("mysolid", shape.clone());
@@ -251,6 +262,7 @@ mod tests {
 
     #[test]
     fn test_parameters() {
+        let _g = lock();
         let params = Dbrep::parameters();
         assert_eq!(params.nb_isos, 10);
         assert_eq!(params.discretization, 30);
@@ -258,55 +270,65 @@ mod tests {
 
     #[test]
     fn test_hlr_mode() {
+        let _g = lock();
         let params = Dbrep::parameters();
         assert_eq!(Dbrep::hlr_mode(), params.with_hlr);
     }
 
     #[test]
     fn test_rg1_mode() {
+        let _g = lock();
         let params = Dbrep::parameters();
         assert_eq!(Dbrep::rg1_mode(), params.with_rg1);
     }
 
     #[test]
     fn test_rgn_mode() {
+        let _g = lock();
         let params = Dbrep::parameters();
         assert_eq!(Dbrep::rgn_mode(), params.with_rgn);
     }
 
     #[test]
     fn test_hid_mode() {
+        let _g = lock();
         let params = Dbrep::parameters();
         assert_eq!(Dbrep::hid_mode(), params.with_hid);
     }
 
     #[test]
     fn test_hlr_angle() {
+        let _g = lock();
         let angle = Dbrep::hlr_angle();
         assert!(angle > 0.5 && angle < 0.6);
     }
 
     #[test]
     fn test_discretisation() {
+        let _g = lock();
         let disc = Dbrep::discretisation();
         assert_eq!(disc, 30);
     }
 
     #[test]
     fn test_set_parameters() {
+        let _g = lock();
         let mut params = DbrepParams::default();
         params.nb_isos = 20;
         params.discretization = 50;
 
+        let saved = Dbrep::parameters();
         Dbrep::set_parameters(params.clone());
 
         let retrieved = Dbrep::parameters();
+        Dbrep::set_parameters(saved);
         assert_eq!(retrieved.nb_isos, 20);
         assert_eq!(retrieved.discretization, 50);
     }
 
     #[test]
     fn test_clear() {
+        let _g = lock();
         Dbrep::clear();
         Dbrep::set("shape1", TopodsShape::new(ShapeType::Face, "f1"));
         Dbrep::set("shape2", TopodsShape::new(ShapeType::Edge, "e1"));

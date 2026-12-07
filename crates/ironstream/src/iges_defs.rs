@@ -19,10 +19,9 @@ pub fn init() {
 
 /// Returns the Protocol for this Package
 pub fn protocol() -> IgesDefsProtocol {
-    PROTOCOL.get_or_init(|| {
-        init();
-        IgesDefsProtocol
-    }).clone()
+    // Initializing from inside get_or_init (via init()) re-enters the
+    // OnceLock and deadlocks; init() and this share one initializer.
+    PROTOCOL.get_or_init(|| IgesDefsProtocol).clone()
 }
 
 #[cfg(test)]

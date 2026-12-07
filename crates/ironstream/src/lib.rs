@@ -6405,6 +6405,7 @@ pub mod math_bracketed_root;
 pub mod mesh;
 pub mod mesh_data;
 pub mod analytic_step;
+pub mod face_topology;
 pub mod mesh_io;
 pub mod mesh_smooth;
 pub mod model_data;

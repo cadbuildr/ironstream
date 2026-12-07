@@ -28,6 +28,11 @@ pub struct MeshParams {
     /// a 0.1 mm bore gets 8 segments, a 0.5 mm bead 40, anything above
     /// ~0.8 mm radius the full count. 0 disables it.
     pub min_edge: f64,
+    /// Linear deflection (OCCT's mesh `tolerance`): the most a facet may sit
+    /// off its circle. Large circles that `circle_segments` would leave
+    /// further off get more segments (up to [`MeshParams::MAX_SEGMENTS`]).
+    /// 0 (the default) disables it.
+    pub deflection: f64,
 }
 
 impl Default for MeshParams {
@@ -36,15 +41,47 @@ impl Default for MeshParams {
             circle_segments: 64,
             lat_segments: 32,
             min_edge: 0.08,
+            deflection: 0.0,
         }
     }
 }
 
 impl MeshParams {
-    /// Segments for a full circle of the given radius: `circle_segments`,
-    /// reduced on small circles by `min_edge` (multiple of 4, at least 8).
+    /// The most segments `deflection` can ask of one circle.
+    pub const MAX_SEGMENTS: usize = 1024;
+
+    /// The resolution of an OCCT-style mesh request: `tolerance` is the
+    /// linear deflection, `angular_tolerance` the largest angle (radians)
+    /// between neighbouring facets, as `BRepMesh_IncrementalMesh` takes them.
+    /// A circle gets `2π / angular_tolerance` segments, more where the
+    /// deflection asks for it; edges shorter than a tenth of the deflection
+    /// are dropped (OCCT's default minimum size).
+    pub fn from_tolerances(tolerance: f64, angular_tolerance: f64) -> Self {
+        let mut mp = Self::default();
+        if angular_tolerance.is_finite() && angular_tolerance > 0.0 {
+            let n = (2.0 * PI / angular_tolerance).ceil() as usize;
+            mp.circle_segments = (n.div_ceil(4) * 4).clamp(8, 512);
+            mp.lat_segments = (mp.circle_segments / 2).max(4);
+        }
+        if tolerance.is_finite() && tolerance > 0.0 {
+            mp.deflection = tolerance;
+            mp.min_edge = 0.1 * tolerance;
+        }
+        mp
+    }
+
+    /// Segments for a full circle of the given radius: `circle_segments`
+    /// (raised on large circles by `deflection`), reduced on small circles by
+    /// `min_edge` (multiple of 4, at least 8).
     pub fn segs_for(&self, radius: f64) -> usize {
-        let max = self.circle_segments.max(8);
+        let mut max = self.circle_segments.max(8);
+        if self.deflection > 0.0 && radius > self.deflection {
+            let half = (1.0 - self.deflection / radius).acos();
+            if half > 0.0 {
+                let n = (PI / half).ceil() as usize;
+                max = max.max((n.div_ceil(4) * 4).min(Self::MAX_SEGMENTS));
+            }
+        }
         if self.min_edge <= 0.0 || !(radius > 0.0) {
             return max;
         }
@@ -54,9 +91,13 @@ impl MeshParams {
 
     /// Latitude bands for a sphere of the given radius.
     pub fn lat_for(&self, radius: f64) -> usize {
-        (self.segs_for(radius) / 2)
-            .min(self.lat_segments.max(4))
-            .max(4)
+        let segs = self.segs_for(radius);
+        let cap = if self.deflection > 0.0 {
+            self.lat_segments.max(segs / 2)
+        } else {
+            self.lat_segments
+        };
+        (segs / 2).min(cap.max(4)).max(4)
     }
 }
 

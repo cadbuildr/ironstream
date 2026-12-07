@@ -9,15 +9,23 @@
 use crate::dag::{dep_id, dep_ids, CompilerInputDag, DagNode};
 use crate::instance::{self, Role};
 use crate::state::{
-    Curve2, Helix, OpResult, OpShape, PartInstance, PartResult, Profile, SketchInfo, SmBody, State,
-    P2,
+    Curve2, Helix, OpResult, OpShape, PartInstance, PartResult, Profile, SketchInfo, State, P2,
 };
 use ironstream::geom::Surface;
 use ironstream::gp::Ax3;
 use ironstream::prelude::*;
 use std::f64::consts::PI;
 
+mod curves;
+mod curves_extra;
+mod edits;
 mod geom_helpers;
+mod misc;
+pub mod sheet_metal;
+mod sm_loft;
+mod solids_extra;
+mod svg;
+mod text;
 use geom_helpers::*;
 
 /// Dispatch a single node to its handler. Unknown node types are recorded for
@@ -108,11 +116,15 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 .iter()
                 .filter_map(|pid| state.points3d.get(pid).copied())
                 .collect();
-            state.spline3ds.insert(id.to_string(), pts);
+            // a straight 2-point path still needs sections for twist
+            let per = if pts.len() <= 2 { 32 } else { 16 };
+            state
+                .spline3ds
+                .insert(id.to_string(), interpolate_spline3(&pts, per));
         }
         "Polygon" | "CustomClosedShape" | "Rectangle" | "Square" | "Hexagon" | "RegularPolygon"
         | "Triangle" | "Trapezoid" | "CustomOpenShape" => {
-            let curves = gather_profile_curves(state, node);
+            let curves = curves_extra::profile_curves(state, node);
             state.profiles.insert(
                 id.to_string(),
                 Profile {
@@ -171,28 +183,72 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "Scale" => op_scale(state, id, node),
         "Loft" | "SurfaceLoft" | "MultiSectionSweep" => op_loft(state, id, node),
         "Sweep" => op_sweep(state, id, node),
-        "Shell" => op_shell(state, id, node),
-        "Stitch" => op_stitch(state, id, node),
-        "Thicken" => op_thicken(state, id, node),
-        "SheetMetalBaseFlange" => op_sm_base_flange(state, id, node),
-        "SheetMetalToSolid" => op_sm_to_solid(state, id, node),
-        "SheetMetalEdgeFlange" => op_sm_edge_flange(state, id, node),
-        "SheetMetalBend"
-        | "SheetMetalContourFlange"
-        | "SheetMetalCornerSeam"
-        | "SheetMetalHem"
-        | "SheetMetalMiterFlange"
-        | "SheetMetalSketchedBend"
-        | "SheetMetalTab"
-        | "Unfold" => op_sm_passthrough(state, id, node),
+        "Shell" => {
+            if !edits::op_shell(state, id, node) {
+                op_shell(state, id, node)
+            }
+        }
+        "Fillet" | "Chamfer" => edits::op_blend(state, type_name, id, node),
+        "OffsetFace" | "MoveFace" | "DeleteFace" | "Draft" => {
+            edits::op_face_edit(state, type_name, id, node)
+        }
+        "Split" => edits::op_split(state, id, node),
+        "Wedge" => solids_extra::op_wedge(state, id, node),
+        "Section" => solids_extra::op_section(state, id, node),
+        "FilletRadiusPoint" => solids_extra::radius_point(state, id, node),
+        "FullRound" => edits::op_full_round(state, id, node),
+        "Rip" => misc::op_rip(state, id, node),
+        "Enclose" => misc::op_enclose(state, id, node),
+        "Emboss" | "Wrap" => misc::op_emboss(state, type_name, id, node),
+        "VertexChamfer" => misc::op_vertex_chamfer(state, id, node),
+        "PartingLineDraft" => misc::op_parting_draft(state, id, node),
+        "ImportStep" => misc::op_import_step(state, id, node),
+        "DeleteBodies" | "KeepBodies" => edits::op_select_bodies(state, type_name, id, node),
+        t if edits::RULE_KINDS.contains(&t) => edits::rule_node(state, t, id, node),
+        "Stitch" => {
+            if !edits::op_stitch_sheets(state, id, node) {
+                op_stitch(state, id, node)
+            }
+        }
+        "Text" => text::op_text(state, id, node),
+        "SVGShape" => svg::op_svg_shape(state, id, node),
+        "TextOnPath" => text::op_text_on_path(state, id, node),
+        "IntersectionCurve" => curves::op_intersection_curve(state, id, node),
+        "IsoparametricCurve" => curves::op_iso_curve(state, id, node),
+        "ProjectedEdges" => curves::op_projected_edges(state, id, node),
+        "Bezier" => curves_extra::op_bezier(state, id, node),
+        "BSpline" => curves_extra::op_bspline(state, id, node),
+        "Offset2D" => curves_extra::op_offset2d(state, id, node),
+        "Trace" => curves_extra::op_trace(state, id, node),
+        "CompositeCurve" => curves_extra::op_composite_curve(state, id, node),
+        "ProjectedCurve" => curves_extra::op_projected_curve(state, id, node),
+        "Project" => curves_extra::op_project(state, id, node),
+        "FillSurface" | "BoundarySurface" | "OffsetSurface" | "ExtendSurface" => {
+            edits::op_surface_tool(state, type_name, id, node)
+        }
+        "Thicken" => {
+            if !edits::op_thicken(state, id, node) {
+                op_thicken(state, id, node)
+            }
+        }
+        "ExtrudedSurface" | "RevolvedSurface" | "RuledSurface" | "PlanarSurface" => {
+            edits::op_surface(state, type_name, id, node)
+        }
+        "Spline" => {
+            let pts: Vec<P2> = dep_ids(&node.deps, "points")
+                .iter()
+                .filter_map(|p| state.points2d.get(p).copied())
+                .collect();
+            if pts.len() >= 2 {
+                let pts = interpolate_spline(&pts, 16);
+                state.curves.insert(id.to_string(), Curve2::Poly { pts });
+            }
+        }
+        t if sheet_metal::handles(t) => sheet_metal::process(state, t, id, node),
         // no-op construction nodes that produce no geometry
-        "EdgeFinder"
-        | "InPlaneFinderRule"
-        | "FixedTranslationConstraint"
-        | "AssemblyInterface"
-        | "InterfaceGridSpec" => {}
+        "FixedTranslationConstraint" | "AssemblyInterface" | "InterfaceGridSpec" => {}
 
-        "LinearPattern" | "PolarPattern" | "MoveBody" => {
+        "LinearPattern" | "PolarPattern" | "MoveBody" | "CurvePattern" => {
             op_transform_copies(state, type_name, id, node)
         }
         "BooleanOperation" => op_boolean(state, id, node),
@@ -202,7 +258,28 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         "AssemblyRoot" | "Assembly" => { /* components already registered as parts */ }
 
         // ---- pure metadata / not geometry-bearing -----------------------
-        "Material" | "SketchOrigin" | "Color" | "BoundingBox" => {}
+        "BoundingBox" => {
+            if let Some(op) = dep_id(&node.deps, "shape").and_then(|s| state.operations.get(&s)) {
+                let b = op.solid.bbox();
+                if !b.is_empty() {
+                    let solid = make_box(
+                        Pnt::new(b.min[0], b.min[1], b.min[2]),
+                        b.max[0] - b.min[0],
+                        b.max[1] - b.min[1],
+                        b.max[2] - b.min[2],
+                    );
+                    state.operations.insert(
+                        id.to_string(),
+                        OpResult {
+                            solid,
+                            cut: false,
+                            shape: OpShape::Other,
+                        },
+                    );
+                }
+            }
+        }
+        "Material" | "SketchOrigin" | "Color" => {}
 
         other => {
             // foundation convenience nodes (@expand) carry a `result` dep
@@ -250,11 +327,139 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     let taper = state
         .resolve_num(&dep_id(&node.deps, "taper"))
         .unwrap_or(0.0);
+    let cond = node
+        .params
+        .get("end_condition")
+        .and_then(|v| v.as_str())
+        .unwrap_or("BLIND")
+        .to_ascii_uppercase();
+    let (start, end) = match cond.as_str() {
+        "SYMMETRIC" | "MIDPLANE" => (-end / 2.0, end / 2.0),
+        _ => (start, end),
+    };
+    let thin = state
+        .resolve_num(&dep_id(&node.deps, "thin_wall"))
+        .unwrap_or(0.0);
+    if cond.starts_with("THROUGH_ALL") || thin > 0.0 {
+        let mut loops: Vec<Vec<Pnt>> = Vec::new();
+        for sid in &shape_ids {
+            if let Some(ml) = multi_loops_world(state, sid, &plane) {
+                loops.extend(ml);
+                continue;
+            }
+            match resolve_shape_loop(state, sid, &plane) {
+                Some(l) if l.len() >= 3 => loops.push(l),
+                _ => state.error(format!("Extrusion#{id}: shape {sid} unresolved")),
+            }
+        }
+        if loops.is_empty() {
+            return;
+        }
+        let origin = plane.apply_point(Pnt::origin());
+        let (u, v) = (
+            plane.apply_vector(Pnt::new(1.0, 0.0, 0.0)).normalized(),
+            plane.apply_vector(Pnt::new(0.0, 1.0, 0.0)).normalized(),
+        );
+        let prism = move |loops: &[Vec<Pnt>], a: f64, b: f64| -> Solid {
+            let off = normal * a;
+            let lp: Vec<Vec<Pnt>> = loops
+                .iter()
+                .map(|l| l.iter().map(|p| *p + off).collect())
+                .collect();
+            prism_regions(&lp, normal, normal * (b - a))
+        };
+        // thin feature: only a band `thin` wide inside the outline
+        let inset: Vec<Vec<Pnt>> = if thin > 0.0 {
+            loops[..1]
+                .iter()
+                .map(|l| {
+                    let p2: Vec<[f64; 2]> = l
+                        .iter()
+                        .map(|p| [(*p - origin).dot(u), (*p - origin).dot(v)])
+                        .collect();
+                    let area: f64 = (0..p2.len())
+                        .map(|i| {
+                            let (a, b) = (p2[i], p2[(i + 1) % p2.len()]);
+                            a[0] * b[1] - b[0] * a[1]
+                        })
+                        .sum();
+                    let d = if area >= 0.0 { -thin } else { thin };
+                    ironstream::geom_offset_wire::offset_closed_wire(&p2, d)
+                        .iter()
+                        .map(|q| origin + u * q[0] + v * q[1])
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let build = move |a: f64, b: f64| -> Solid {
+            let (lo, hi) = (a.min(b), a.max(b));
+            let outer = prism(&loops, lo, hi);
+            if inset.is_empty() || inset[0].len() < 3 {
+                return outer;
+            }
+            ironstream::prelude::cut(&outer, &prism(&inset, lo - 1.0, hi + 1.0))
+        };
+        if !cond.starts_with("THROUGH_ALL") {
+            state.operations.insert(
+                id.to_string(),
+                OpResult {
+                    solid: build(start, end),
+                    cut,
+                    shape: OpShape::Other,
+                },
+            );
+            return;
+        }
+        // through all: as deep as the part's body so far reaches
+        let both = cond == "THROUGH_ALL_BOTH";
+        let f = move |body: &Solid| -> Solid {
+            let b = body.bbox();
+            let mut far: f64 = 0.0;
+            for x in [b.min[0], b.max[0]] {
+                for y in [b.min[1], b.max[1]] {
+                    for z in [b.min[2], b.max[2]] {
+                        far = far.max((Pnt::new(x, y, z) - origin).norm());
+                    }
+                }
+            }
+            let depth = far + 1.0;
+            let tool = if both {
+                build(-depth, depth)
+            } else if end < 0.0 {
+                build(start - depth, start)
+            } else {
+                build(start, start + depth)
+            };
+            if cut {
+                ironstream::prelude::cut(body, &tool)
+            } else {
+                fuse(body, &tool)
+            }
+        };
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid: Solid::empty(),
+                cut: false,
+                shape: OpShape::Modify(crate::features::Modifier(std::sync::Arc::new(f))),
+            },
+        );
+        return;
+    }
     let offset = normal * start;
     let vec = normal * (end - start);
     // shape[0] is the outer loop, the rest are holes (foundation / OCCT).
     let mut loops: Vec<Vec<Pnt>> = Vec::new();
     for sid in &shape_ids {
+        if let Some(ml) = multi_loops_world(state, sid, &plane) {
+            loops.extend(
+                ml.into_iter()
+                    .map(|l| l.iter().map(|p| *p + offset).collect()),
+            );
+            continue;
+        }
         match resolve_shape_loop(state, sid, &plane) {
             Some(loop_pts) if loop_pts.len() >= 3 => {
                 loops.push(loop_pts.iter().map(|p| *p + offset).collect());
@@ -274,14 +479,7 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         let top: Vec<Pnt> = base.iter().map(|p| c + (*p - c) * f + vec).collect();
         loft_sections(&[base.clone(), top])
     } else {
-        let outer = make_polygon(&loops[0]);
-        let holes: Vec<_> = loops[1..].iter().map(|l| make_polygon(l)).collect();
-        let face = if holes.is_empty() {
-            make_face(outer)
-        } else {
-            Face::with_holes(outer, holes)
-        };
-        make_prism(&face, vec)
+        prism_regions(&loops, normal, vec)
     };
     let mut solid = solid;
     if taper == 0.0 {
@@ -331,6 +529,70 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     state
         .operations
         .insert(id.to_string(), OpResult { solid, cut, shape });
+}
+
+/// Extrude planar loops by `vec`: a loop inside another is that loop's hole,
+/// loops side by side are separate regions (several circles of one sketch).
+/// A multi-loop shape (Text) in world space on `plane`.
+fn multi_loops_world(state: &State, sid: &str, plane: &Trsf) -> Option<Vec<Vec<Pnt>>> {
+    let ml = state.multi_loops.get(sid)?;
+    Some(
+        ml.iter()
+            .map(|l| {
+                l.iter()
+                    .map(|p| plane.apply_point(Pnt::new(p.x, p.y, 0.0)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+fn prism_regions(loops: &[Vec<Pnt>], normal: Pnt, vec: Pnt) -> Solid {
+    let u = normal.any_perpendicular().normalized();
+    let v = normal.cross(u);
+    let flat: Vec<Vec<(f64, f64)>> = loops
+        .iter()
+        .map(|l| l.iter().map(|p| (p.dot(u), p.dot(v))).collect())
+        .collect();
+    let inside = |p: (f64, f64), poly: &[(f64, f64)]| {
+        let mut c = false;
+        let n = poly.len();
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) {
+                c = !c;
+            }
+        }
+        c
+    };
+    // depth = how many other loops contain loop i (even: outer, odd: hole)
+    let n = loops.len();
+    let depth: Vec<usize> = (0..n)
+        .map(|i| {
+            (0..n)
+                .filter(|&j| j != i && inside(flat[i][0], &flat[j]))
+                .count()
+        })
+        .collect();
+    let mut solids = Vec::new();
+    for i in (0..n).filter(|&i| depth[i] % 2 == 0) {
+        let holes: Vec<_> = (0..n)
+            .filter(|&j| depth[j] == depth[i] + 1 && inside(flat[j][0], &flat[i]))
+            .map(|j| make_polygon(&loops[j]))
+            .collect();
+        let outer = make_polygon(&loops[i]);
+        let face = if holes.is_empty() {
+            make_face(outer)
+        } else {
+            Face::with_holes(outer, holes)
+        };
+        solids.push(make_prism(&face, vec));
+    }
+    if solids.len() == 1 {
+        solids.pop().unwrap()
+    } else {
+        fuse_all(&solids)
+    }
 }
 
 /// `Hole` — a subtractive feature. Handled as a cut prism/cylinder when it
@@ -387,11 +649,18 @@ fn op_lathe(state: &mut State, id: &str, node: &DagNode) {
     // that produces a valid solid when revolved.
     let profile_pts = clip_profile_to_axis(&loop_pts, &axis);
     let wire = make_polygon(&profile_pts);
-    let mut solid = make_revol(&wire, axis, 2.0 * PI, state.mesh_params);
+    let angle = state
+        .resolve_num(&dep_id(&node.deps, "angle"))
+        .filter(|a| a.abs() > 1e-9 && a.abs() < 360.0 - 1e-9)
+        .map(f64::to_radians);
+    let mut solid = make_revol(&wire, axis, angle.unwrap_or(2.0 * PI), state.mesh_params);
     add_revolve_hints(&mut solid, &profile_pts, &axis);
-    let shape = OpShape::Revolve {
-        profile: profile_pts,
-        axis,
+    let shape = match angle {
+        None => OpShape::Revolve {
+            profile: profile_pts,
+            axis,
+        },
+        Some(_) => OpShape::Other,
     };
     state
         .operations
@@ -593,9 +862,51 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             let d = d.normalized();
             let step = num_of(state, node, "spacing").unwrap_or(0.0);
             let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
-            (0..n)
-                .map(|i| Trsf::translation(d * (step * i as f64)))
+            let d2 = vec_of(state, node, "direction2", Pnt::origin());
+            let n2 = num_of(state, node, "count2").unwrap_or(1.0).max(1.0) as usize;
+            let step2 = num_of(state, node, "spacing2").unwrap_or(0.0);
+            let d2 = if d2.norm() > 0.0 { d2.normalized() } else { d2 };
+            let n2 = if d2.norm() > 0.0 { n2 } else { 1 };
+            (0..n2)
+                .flat_map(|j| {
+                    (0..n).map(move |i| {
+                        Trsf::translation(d * (step * i as f64) + d2 * (step2 * j as f64))
+                    })
+                })
                 .collect()
+        }
+        "CurvePattern" => {
+            let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
+            let align = state.resolve_bool(&dep_id(&node.deps, "align_to_path"));
+            let pid = dep_id(&node.deps, "path").unwrap_or_default();
+            let Some(mut path) = state.spline3ds.get(&pid).cloned() else {
+                state.error(format!("{ty}#{id}: path unresolved"));
+                return;
+            };
+            if let Some(h) = state.helices.get(&pid) {
+                // the exact helix (its stored samples are chords)
+                let e1 = ax2_xdir(h.axis);
+                let e2 = h.axis.cross(e1);
+                let turns = if h.pitch != 0.0 {
+                    h.height / h.pitch
+                } else {
+                    0.0
+                };
+                path = (0..=2048)
+                    .map(|i| {
+                        let f = i as f64 / 2048.0;
+                        let a = h.sign * 2.0 * PI * turns * f;
+                        h.center
+                            + (e1 * a.cos() + e2 * a.sin()) * h.radius
+                            + h.axis * (h.height * f)
+                    })
+                    .collect();
+            }
+            if path.len() < 2 {
+                state.error(format!("{ty}#{id}: path has < 2 points"));
+                return;
+            }
+            curve_placements(&path, n, align)
         }
         "PolarPattern" => {
             let n = num_of(state, node, "count").unwrap_or(1.0).max(1.0) as usize;
@@ -624,6 +935,10 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             vec![rotation(o, a, ang).then(&Trsf::translation(tr))]
         }
     };
+    // the pattern's points and axes are part-local: conjugate by the part frame
+    let f = edits::part_trsf(state, id);
+    let fi = instance::inverse(&f);
+    let ts: Vec<Trsf> = ts.iter().map(|t| fi.then(t).then(&f)).collect();
     let copies: Vec<Solid> = ts.iter().map(|t| seed.solid.transformed(t)).collect();
     let solid = if copies.len() == 1 {
         copies.into_iter().next().unwrap()
@@ -638,6 +953,133 @@ fn op_transform_copies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             shape: OpShape::Other,
         },
     );
+}
+
+/// CurvePattern placements (port of the OCCT kernel's `pathPlacements`):
+/// `count` points evenly spaced by arc length; each copy moves by
+/// (point − start) and, aligned, turns with the path frame (T, N, T×N) about
+/// the start, N following the curvature (or carried along when straight).
+fn curve_placements(path: &[Pnt], count: usize, align: bool) -> Vec<Trsf> {
+    const SAMPLES: usize = 1024;
+    let pts = crate::features::resample_polyline(path, SAMPLES + 1);
+    let mut s = vec![0.0];
+    for k in 1..=SAMPLES {
+        s.push(s[k - 1] + (pts[k] - pts[k - 1]).norm());
+    }
+    let length = s[SAMPLES];
+    if length <= 1e-9 {
+        return vec![Trsf::identity()];
+    }
+    let at = |k: isize| k.clamp(0, SAMPLES as isize) as usize;
+    let unit = |v: Pnt| if v.norm() > 0.0 { v.normalized() } else { v };
+    let perp = |a: Pnt, u: Pnt| a - u * a.dot(u);
+    let t: Vec<Pnt> = (0..=SAMPLES as isize)
+        .map(|k| unit(pts[at(k + 1)] - pts[at(k - 1)]))
+        .collect();
+    let kv: Vec<Pnt> = (0..=SAMPLES as isize)
+        .map(|k| {
+            let ds = s[at(k + 1)] - s[at(k - 1)];
+            perp(
+                (t[at(k + 1)] - t[at(k - 1)]) * (1.0 / if ds != 0.0 { ds } else { 1.0 }),
+                t[k as usize],
+            )
+        })
+        .collect();
+    let any_perp = |t: Pnt| {
+        let r = if t.x.abs() < 0.9 {
+            Pnt::new(1.0, 0.0, 0.0)
+        } else {
+            Pnt::new(0.0, 1.0, 0.0)
+        };
+        unit(perp(r, t))
+    };
+    let curved: Vec<bool> = kv.iter().map(|k| k.norm() * length > 1e-4).collect();
+    let mut nn: Vec<Pnt> = Vec::new();
+    if curved.iter().all(|c| *c) {
+        for (k, v) in kv.iter().enumerate() {
+            let mut n = unit(*v);
+            if k > 0 && n.dot(nn[k - 1]) < 0.0 {
+                n = -n;
+            }
+            nn.push(n);
+        }
+    } else {
+        let first = curved.iter().position(|c| *c);
+        let n0 = first
+            .map(|f| perp(unit(kv[f]), t[0]))
+            .unwrap_or(Pnt::origin());
+        nn.push(if n0.norm() > 1e-6 {
+            unit(n0)
+        } else {
+            any_perp(t[0])
+        });
+        for k in 1..=SAMPLES {
+            let n = perp(nn[k - 1], t[k]);
+            nn.push(if n.norm() > 1e-9 {
+                unit(n)
+            } else {
+                any_perp(t[k])
+            });
+        }
+    }
+    let closed = (pts[0] - pts[SAMPLES]).norm() <= 1e-6 * length.max(1.0);
+    let step = if count <= 1 {
+        0.0
+    } else {
+        length / if closed { count } else { count - 1 } as f64
+    };
+    let mut places: Vec<(Pnt, [Pnt; 3])> = Vec::new();
+    let mut k = 0;
+    for i in 0..count {
+        let target = (step * i as f64).min(length);
+        while k < SAMPLES - 1 && s[k + 1] < target {
+            k += 1;
+        }
+        let f = ((target - s[k])
+            / if s[k + 1] - s[k] != 0.0 {
+                s[k + 1] - s[k]
+            } else {
+                1.0
+            })
+        .clamp(0.0, 1.0);
+        let near = if f < 0.5 { k } else { k + 1 };
+        let p = pts[k] + (pts[k + 1] - pts[k]) * f;
+        let tt = t[near];
+        let n = perp(nn[near], tt);
+        let n = if n.norm() > 1e-9 {
+            unit(n)
+        } else {
+            any_perp(tt)
+        };
+        places.push((p, [tt, n, tt.cross(n)]));
+    }
+    let (p0, a) = places[0];
+    places
+        .iter()
+        .map(|(p, b)| {
+            let mut m = [[0.0; 3]; 3];
+            if align {
+                let g = |v: Pnt, i: usize| [v.x, v.y, v.z][i];
+                for r in 0..3 {
+                    for c in 0..3 {
+                        m[r][c] = (0..3).map(|q| g(b[q], r) * g(a[q], c)).sum();
+                    }
+                }
+            } else {
+                m = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            }
+            let rp0 = Pnt::new(
+                m[0][0] * p0.x + m[0][1] * p0.y + m[0][2] * p0.z,
+                m[1][0] * p0.x + m[1][1] * p0.y + m[1][2] * p0.z,
+                m[2][0] * p0.x + m[2][1] * p0.y + m[2][2] * p0.z,
+            );
+            let tr = *p - rp0;
+            Trsf {
+                m,
+                t: [tr.x, tr.y, tr.z],
+            }
+        })
+        .collect()
 }
 
 /// BooleanOperation: target op (UNION | INTERSECT | SUBTRACT) the tools.
@@ -799,25 +1241,60 @@ fn op_torus(state: &mut State, id: &str, node: &DagNode) {
 }
 
 fn op_mirror(state: &mut State, id: &str, node: &DagNode) {
-    // Mirror a referenced operation across the YZ plane of its sketch (default
-    // X mirror). Adds the mirrored copy as a new additive operation.
+    // Reflect the input across a plane: the `plane` node's frame, else the
+    // part frame's XY / YZ / XZ (`plane_name`, default XY).
     let src = dep_id(&node.deps, "operation")
         .or_else(|| dep_id(&node.deps, "shape"))
         .and_then(|s| state.operations.get(&s).cloned());
-    if let Some(op) = src {
-        let m = Trsf::scale_xyz(-1.0, 1.0, 1.0);
-        let solid = transform(&op.solid, &m);
-        state.operations.insert(
-            id.to_string(),
-            OpResult {
-                solid,
-                cut: op.cut,
-                shape: OpShape::Other,
-            },
-        );
-    } else if !state.unsupported.iter().any(|u| u == "Mirror") {
-        state.unsupported.push("Mirror".to_string());
+    let Some(op) = src else {
+        if !state.unsupported.iter().any(|u| u == "Mirror") {
+            state.unsupported.push("Mirror".to_string());
+        }
+        return;
+    };
+    let (o, n) = match dep_id(&node.deps, "plane").and_then(|p| state.planes.get(&p).copied()) {
+        Some(t) => (
+            t.apply_point(Pnt::origin()),
+            t.apply_vector(Pnt::new(0.0, 0.0, 1.0)),
+        ),
+        None => {
+            let f = edits::part_trsf(state, id);
+            let name = dep_id(&node.deps, "plane_name")
+                .and_then(|s| state.strings.get(&s).cloned())
+                .unwrap_or_else(|| "XY".into())
+                .to_ascii_uppercase();
+            let n = match name.as_str() {
+                "YZ" => Pnt::new(1.0, 0.0, 0.0),
+                "XZ" => Pnt::new(0.0, 1.0, 0.0),
+                _ => Pnt::new(0.0, 0.0, 1.0),
+            };
+            (f.apply_point(Pnt::origin()), f.apply_vector(n))
+        }
+    };
+    let n = n.normalized();
+    // x' = x - 2 n (n.(x - o))
+    let mut m = [[0.0; 3]; 3];
+    let nv = [n.x, n.y, n.z];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, c) in row.iter_mut().enumerate() {
+            *c = if i == j { 1.0 } else { 0.0 } - 2.0 * nv[i] * nv[j];
+        }
     }
+    let k = 2.0 * n.dot(o);
+    let refl = Trsf {
+        m,
+        t: [k * n.x, k * n.y, k * n.z],
+    };
+    let mut mesh = op.solid.mesh().transformed(&refl);
+    mesh.flip();
+    state.operations.insert(
+        id.to_string(),
+        OpResult {
+            solid: Solid::from_mesh(mesh),
+            cut: op.cut,
+            shape: OpShape::Other,
+        },
+    );
 }
 
 fn op_scale(state: &mut State, id: &str, node: &DagNode) {
@@ -826,7 +1303,12 @@ fn op_scale(state: &mut State, id: &str, node: &DagNode) {
         .or_else(|| dep_id(&node.deps, "shape"))
         .and_then(|s| state.operations.get(&s).cloned());
     if let Some(op) = src {
-        let solid = transform(&op.solid, &Trsf::scale_uniform(f));
+        // about the part frame's origin
+        let fr = edits::part_trsf(state, id);
+        let t = instance::inverse(&fr)
+            .then(&Trsf::scale_uniform(f.abs().max(1e-9)))
+            .then(&fr);
+        let solid = transform(&op.solid, &t);
         state.operations.insert(
             id.to_string(),
             OpResult {
@@ -941,7 +1423,70 @@ fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
 /// its local loft direction keeping vertex 0 (so vertex j pairs with vertex j
 /// along a curling spine such as a helix), and the result is flipped outward
 /// by signed volume. Mirrors castiron's `loft_solid`.
+/// Dense sections of a smooth (non-ruled) loft: each matched point runs on
+/// the curve through its sections, uniformly parameterised (OCCT
+/// ThruSections): the polynomial through them for up to four sections, a
+/// natural cubic spline beyond.
+fn smooth_sections(secs: &[Vec<Pnt>], per_span: usize) -> Vec<Vec<Pnt>> {
+    let k = secs.len();
+    let n = secs[0].len();
+    let samples = (k - 1) * per_span;
+    let ts: Vec<f64> = (0..=samples).map(|i| i as f64 / samples as f64).collect();
+    let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
+    // per point index: the curve through its k positions, evaluated at ts
+    let mut out = vec![Vec::with_capacity(n); ts.len()];
+    for j in 0..n {
+        let ys: Vec<Pnt> = secs.iter().map(|s| s[j]).collect();
+        let eval: Box<dyn Fn(f64) -> Pnt> = if k <= 4 {
+            let knots = knots.clone();
+            Box::new(move |t: f64| {
+                let mut p = Pnt::origin();
+                for a in 0..k {
+                    let mut l = 1.0;
+                    for b in 0..k {
+                        if a != b {
+                            l *= (t - knots[b]) / (knots[a] - knots[b]);
+                        }
+                    }
+                    p = p + ys[a] * l;
+                }
+                p
+            })
+        } else {
+            // natural cubic spline, uniform spacing h
+            let h = 1.0 / (k - 1) as f64;
+            let mut m = vec![Pnt::origin(); k]; // second derivatives
+            let (mut c, mut d) = (vec![0.0; k], vec![Pnt::origin(); k]);
+            for i in 1..k - 1 {
+                let rhs = (ys[i + 1] - ys[i] * 2.0 + ys[i - 1]) * (6.0 / (h * h));
+                let denom = 4.0 - c[i - 1];
+                c[i] = 1.0 / denom;
+                d[i] = (rhs - d[i - 1]) * (1.0 / denom);
+            }
+            for i in (1..k - 1).rev() {
+                m[i] = d[i] - m[i + 1] * c[i];
+            }
+            Box::new(move |t: f64| {
+                let i = ((t / h).floor() as usize).min(k - 2);
+                let (a, b) = (i as f64 * h, (i + 1) as f64 * h);
+                let (u, v) = ((b - t) / h, (t - a) / h);
+                ys[i] * u
+                    + ys[i + 1] * v
+                    + (m[i] * (u * u * u - u) + m[i + 1] * (v * v * v - v)) * (h * h / 6.0)
+            })
+        };
+        for (r, &t) in out.iter_mut().zip(&ts) {
+            r.push(eval(t));
+        }
+    }
+    out
+}
+
 fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
+    loft_sections_smooth(sections, false)
+}
+
+fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
     let secs: Vec<&Vec<Pnt>> = sections.iter().filter(|s| s.len() >= 3).collect();
     if secs.len() < 2 {
         return Solid::empty();
@@ -983,6 +1528,36 @@ fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
             }
         })
         .collect();
+    // start each section at the index that best matches the one before
+    // (relative to the centres), so differently built loops don't twist
+    let mut secs = secs;
+    for i in 1..k {
+        let (prev, cur) = (&secs[i - 1], &secs[i]);
+        let (cp, cc) = (cents[i - 1], cents[i]);
+        let best = (0..n)
+            .min_by(|&a, &b| {
+                let cost = |sh: usize| -> f64 {
+                    (0..n)
+                        .map(|j| {
+                            let v = (cur[(j + sh) % n] - cc) - (prev[j] - cp);
+                            v.dot(v)
+                        })
+                        .sum()
+                };
+                cost(a).total_cmp(&cost(b))
+            })
+            .unwrap_or(0);
+        if best != 0 {
+            let r: Vec<Pnt> = (0..n).map(|j| secs[i][(j + best) % n]).collect();
+            secs[i] = r;
+        }
+    }
+    let secs = if smooth && k >= 3 {
+        smooth_sections(&secs, 16)
+    } else {
+        secs
+    };
+    let k = secs.len();
     let mut m = TriMesh::new();
     for w in secs.windows(2) {
         let (s0, s1) = (&w[0], &w[1]);
@@ -1016,6 +1591,295 @@ fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
     Solid::from_mesh(m)
 }
 
+/// MultiSectionSweep (OCCT pipe shell): each section stays where it is but
+/// turns about its centre square to the spine; in between, the section shape
+/// (in spine-frame coordinates) and its centre are interpolated, and placed on
+/// the rotation-minimizing spine frame.
+fn pipe_shell(sections: &[Vec<Pnt>], path: &[Pnt]) -> Solid {
+    let k = sections.len();
+    let n = sections.iter().map(|s| s.len()).max().unwrap_or(0);
+    let frames = rmf(path);
+    let mut cents = Vec::new();
+    let mut idx = Vec::new();
+    let mut local: Vec<Vec<(f64, f64)>> = Vec::new();
+    for sec in sections {
+        let sec = if sec.len() == n {
+            sec.clone()
+        } else {
+            upsample_loop(sec, n)
+        };
+        let c = sec.iter().fold(Pnt::origin(), |a, p| a + *p) * (1.0 / sec.len() as f64);
+        let n0 = newell(&sec).normalized();
+        let ki = (0..path.len())
+            .min_by(|&a, &b| (path[a] - c).norm().total_cmp(&(path[b] - c).norm()))
+            .unwrap();
+        let (tg, r) = frames[ki];
+        let flip = if tg.dot(n0) < 0.0 { -1.0 } else { 1.0 };
+        // turn the section square to the spine
+        let ax = n0.cross(tg * flip);
+        let (sn, cs) = (ax.norm(), n0.dot(tg * flip).clamp(-1.0, 1.0));
+        let b = tg.cross(r);
+        local.push(
+            sec.iter()
+                .map(|p| {
+                    let v = if sn > 1e-12 {
+                        rot_vec(*p - c, ax * (1.0 / sn), sn.atan2(cs))
+                    } else {
+                        *p - c
+                    };
+                    (v.dot(r), v.dot(b))
+                })
+                .collect(),
+        );
+        cents.push(c);
+        idx.push(ki as f64);
+    }
+    // pair the sections' points as OCCT's compatible wires do (same turning
+    // sense, origins matched): start each section at the cyclic shift that
+    // best matches the one before, in spine-frame coordinates
+    for i in 1..k {
+        let cost = |cur: &[(f64, f64)], sh: usize| -> f64 {
+            (0..n)
+                .map(|j| {
+                    let (a, b) = (cur[(j + sh) % n], local[i - 1][j]);
+                    (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
+                })
+                .sum()
+        };
+        let mut best = (f64::INFINITY, 0usize, false);
+        for rev in [false, true] {
+            let cur: Vec<(f64, f64)> = if rev {
+                local[i].iter().rev().copied().collect()
+            } else {
+                local[i].clone()
+            };
+            for sh in 0..n {
+                let c = cost(&cur, sh);
+                if c < best.0 - 1e-9 {
+                    best = (c, sh, rev);
+                }
+            }
+        }
+        let (_, sh, rev) = best;
+        let cur: Vec<(f64, f64)> = if rev {
+            local[i].iter().rev().copied().collect()
+        } else {
+            local[i].clone()
+        };
+        local[i] = (0..n).map(|j| cur[(j + sh) % n]).collect();
+    }
+    let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
+    let weights = |s: f64| -> Vec<f64> {
+        if k <= 4 {
+            (0..k)
+                .map(|a| {
+                    (0..k)
+                        .filter(|&b| b != a)
+                        .map(|b| (s - knots[b]) / (knots[a] - knots[b]))
+                        .product()
+                })
+                .collect()
+        } else {
+            let f = s * (k - 1) as f64;
+            let i = (f.floor() as usize).min(k - 2);
+            let u = f - i as f64;
+            (0..k)
+                .map(|a| {
+                    if a == i {
+                        1.0 - u
+                    } else if a == i + 1 {
+                        u
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        }
+    };
+    let samples = (k - 1) * 24;
+    let rings: Vec<Vec<Pnt>> = (0..=samples)
+        .map(|j| {
+            let s = j as f64 / samples as f64;
+            let w = weights(s);
+            let c = cents
+                .iter()
+                .zip(&w)
+                .fold(Pnt::origin(), |a, (p, x)| a + *p * *x);
+            // spine frame: linear in the section's spine index
+            let f = s * (k - 1) as f64;
+            let i = (f.floor() as usize).min(k - 2);
+            let u = f - i as f64;
+            let ki = (idx[i] * (1.0 - u) + idx[i + 1] * u).round() as usize;
+            let (tg, r) = frames[ki.min(frames.len() - 1)];
+            let b = tg.cross(r);
+            (0..n)
+                .map(|q| {
+                    let (x, y) = local
+                        .iter()
+                        .zip(&w)
+                        .fold((0.0, 0.0), |a, (l, x)| (a.0 + l[q].0 * x, a.1 + l[q].1 * x));
+                    c + r * x + b * y
+                })
+                .collect()
+        })
+        .collect();
+    crate::features::skin(&rings, false)
+}
+
+/// Loft with guide rails (port of the OCCT kernel's `railLoft`): sections
+/// as polar radii r(θ) about their plane origins, six intermediate sections
+/// per gap bent onto every rail with a cos² bump, then a smooth loft.
+fn guided_loft(sections: &[Vec<Pnt>], planes: &[Trsf], rails: &[Vec<Pnt>]) -> Option<Solid> {
+    const NT: usize = 96;
+    const PER_GAP: usize = 6;
+    let n = sections.len();
+    if n < 2 || planes.len() < n {
+        return None;
+    }
+    let frame = |t: &Trsf| {
+        (
+            t.apply_point(Pnt::origin()),
+            t.apply_vector(Pnt::new(1.0, 0.0, 0.0)).normalized(),
+            t.apply_vector(Pnt::new(0.0, 1.0, 0.0)).normalized(),
+            t.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized(),
+        )
+    };
+    let frames: Vec<_> = planes[..n].iter().map(frame).collect();
+    let o0 = frames[0].0;
+    let z0 = frames[0].3;
+    let axis = if (frames[n - 1].0 - o0).dot(z0) >= 0.0 {
+        z0
+    } else {
+        -z0
+    };
+    let heights: Vec<f64> = frames.iter().map(|f| (f.0 - o0).dot(axis)).collect();
+    let two_pi = 2.0 * PI;
+    let polar = |sec: &[Pnt], f: &(Pnt, Pnt, Pnt, Pnt)| -> Option<Vec<f64>> {
+        let p2: Vec<(f64, f64)> = sec
+            .iter()
+            .map(|p| ((*p - f.0).dot(f.1), (*p - f.0).dot(f.2)))
+            .collect();
+        (0..NT)
+            .map(|k| {
+                let th = k as f64 / NT as f64 * two_pi;
+                let (dx, dy) = (th.cos(), th.sin());
+                let mut best: Option<f64> = None;
+                for i in 0..p2.len() {
+                    let (a, b) = (p2[i], p2[(i + 1) % p2.len()]);
+                    let (ex, ey) = (b.0 - a.0, b.1 - a.1);
+                    let den = dx * ey - dy * ex;
+                    if den.abs() < 1e-12 {
+                        continue;
+                    }
+                    let s = (a.0 * ey - a.1 * ex) / den;
+                    let u = (a.0 * dy - a.1 * dx) / den;
+                    if (-1e-9..=1.0 + 1e-9).contains(&u) && s > 1e-9 {
+                        best = Some(best.map_or(s, |x: f64| x.max(s)));
+                    }
+                }
+                best
+            })
+            .collect()
+    };
+    let radii: Vec<Vec<f64>> = sections
+        .iter()
+        .zip(&frames)
+        .map(|(s, f)| polar(s, f))
+        .collect::<Option<_>>()?;
+    let rail_at = |pts: &[Pnt], h: f64| -> Option<Pnt> {
+        for w in pts.windows(2) {
+            let (ha, hb) = ((w[0] - o0).dot(axis), (w[1] - o0).dot(axis));
+            if (h - ha) * (h - hb) <= 0.0 && ha != hb {
+                return Some(w[0] + (w[1] - w[0]) * ((h - ha) / (hb - ha)));
+            }
+        }
+        None
+    };
+    let radius_at = |r: &[f64], th: f64| {
+        let x = th.rem_euclid(two_pi) / two_pi * NT as f64;
+        let i = x.floor() as usize % NT;
+        let u = x - x.floor();
+        r[i] * (1.0 - u) + r[(i + 1) % NT] * u
+    };
+    let bump = |d: f64| (d / 2.0).cos().powi(2);
+    let ring = |r: &[f64], o: Pnt, x: Pnt, y: Pnt| -> Vec<Pnt> {
+        (0..NT)
+            .map(|k| {
+                let th = k as f64 / NT as f64 * two_pi;
+                o + x * (r[k] * th.cos()) + y * (r[k] * th.sin())
+            })
+            .collect()
+    };
+    let mut all: Vec<Vec<Pnt>> = Vec::new();
+    for i in 0..n {
+        all.push(ring(&radii[i], frames[i].0, frames[i].1, frames[i].2));
+        if i == n - 1 {
+            break;
+        }
+        for k in 1..=PER_GAP {
+            let u = k as f64 / (PER_GAP + 1) as f64;
+            let h = heights[i] * (1.0 - u) + heights[i + 1] * u;
+            let o = frames[i].0 * (1.0 - u) + frames[i + 1].0 * u;
+            let (x, y) = (frames[i].1, frames[i].2);
+            let base: Vec<f64> = (0..NT)
+                .map(|j| radii[i][j] * (1.0 - u) + radii[i + 1][j] * u)
+                .collect();
+            let targets: Vec<(f64, f64)> = rails
+                .iter()
+                .filter_map(|r| rail_at(r, h))
+                .map(|p| {
+                    let d = p - o;
+                    let (a, b) = (d.dot(x), d.dot(y));
+                    (b.atan2(a), a.hypot(b))
+                })
+                .collect();
+            let g = targets.len();
+            // solve A c = deltas, A[i][j] = bump(θi − θj)
+            let mut m: Vec<Vec<f64>> = targets
+                .iter()
+                .map(|ti| {
+                    let mut row: Vec<f64> = targets.iter().map(|tj| bump(ti.0 - tj.0)).collect();
+                    row.push(ti.1 - radius_at(&base, ti.0));
+                    row
+                })
+                .collect();
+            for c in 0..g {
+                let p = (c..g)
+                    .max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))
+                    .unwrap();
+                m.swap(c, p);
+                if m[c][c].abs() < 1e-9 {
+                    return None;
+                }
+                for r in 0..g {
+                    if r != c {
+                        let f = m[r][c] / m[c][c];
+                        for col in c..=g {
+                            m[r][col] -= f * m[c][col];
+                        }
+                    }
+                }
+            }
+            let coef: Vec<f64> = (0..g).map(|r| m[r][g] / m[r][r]).collect();
+            let bent: Vec<f64> = (0..NT)
+                .map(|j| {
+                    let th = j as f64 / NT as f64 * two_pi;
+                    base[j]
+                        + (0..g)
+                            .map(|q| coef[q] * bump(th - targets[q].0))
+                            .sum::<f64>()
+                })
+                .collect();
+            all.push(ring(&bent, o, x, y));
+        }
+    }
+    Some(loft_sections_smooth(&all, true))
+}
+
+fn edits_part_trsf(state: &State, id: &str) -> Trsf {
+    edits::part_trsf(state, id)
+}
+
 fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     let is_cut = state.resolve_bool(&dep_id(&node.deps, "cut"));
     // shapes/profiles are the profile ids; sketchs/sketches are the plane ids.
@@ -1031,6 +1895,48 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     };
     if shape_ids.len() < 2 {
         state.unsupported.push(format!("Loft<2sections#{id}"));
+        return;
+    }
+    let is_surface = state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft");
+    let open = shape_ids
+        .iter()
+        .any(|s| state.type_of.get(s).is_some_and(|t| t == "CustomOpenShape"));
+    if is_surface && open {
+        // OCCT's SurfaceLoft through open curves: a ruled open sheet
+        // (replicad's loftWith defaults to ruled)
+        let mut rows: Vec<Vec<Pnt>> = Vec::new();
+        for (i, sid) in shape_ids.iter().enumerate() {
+            let plane = sketch_ids
+                .get(i)
+                .map(|s| resolve_section_plane(state, s))
+                .unwrap_or_else(Trsf::identity);
+            if let Some(c) = resolve_open_curve(state, sid, &plane) {
+                rows.push(c);
+            }
+        }
+        if rows.len() < 2 {
+            state.error(format!("SurfaceLoft#{id}: fewer than 2 resolved sections"));
+            return;
+        }
+        let n = rows
+            .iter()
+            .map(|r| r.len())
+            .max()
+            .unwrap_or(2)
+            .clamp(64, 128);
+        let rows: Vec<Vec<Pnt>> = rows
+            .iter()
+            .map(|r| crate::features::resample_polyline(r, n))
+            .collect();
+        let sheet = crate::features::sheet_from_rows(&rows, false);
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid: Solid::from_mesh(sheet.clone()),
+                cut: is_cut,
+                shape: OpShape::Sheet(sheet),
+            },
+        );
         return;
     }
     let mut sections: Vec<Vec<Pnt>> = Vec::new();
@@ -1050,7 +1956,83 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
     }
-    let solid = loft_sections(&sections);
+    let ruled = is_surface || state.resolve_bool(&dep_id(&node.deps, "ruled"));
+    if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
+        let t = edits_part_trsf(state, id);
+        let path: Vec<Pnt> = path.iter().map(|p| t.apply_point(*p)).collect();
+        if path.len() >= 2 {
+            let solid = pipe_shell(&sections, &path);
+            state.operations.insert(
+                id.to_string(),
+                OpResult {
+                    solid,
+                    cut: is_cut,
+                    shape: OpShape::Other,
+                },
+            );
+            return;
+        }
+    }
+    let guides: Vec<Vec<Pnt>> = {
+        let t = edits_part_trsf(state, id);
+        dep_ids(&node.deps, "guides")
+            .iter()
+            .filter_map(|g| state.spline3ds.get(g))
+            .map(|g| g.iter().map(|p| t.apply_point(*p)).collect())
+            .collect()
+    };
+    if !guides.is_empty() && !is_surface {
+        let planes: Vec<Trsf> = sketch_ids
+            .iter()
+            .map(|s| resolve_section_plane(state, s))
+            .collect();
+        let Some(solid) = guided_loft(&sections, &planes, &guides) else {
+            state.error(format!(
+                "Loft#{id}: guides must run section to section on parallel planes"
+            ));
+            return;
+        };
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid,
+                cut: is_cut,
+                shape: OpShape::Other,
+            },
+        );
+        return;
+    }
+    let solid = loft_sections_smooth(&sections, !ruled);
+    if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
+        // the open lateral sheet: the closed loft without its two caps
+        let mesh = solid.mesh();
+        let ends: Vec<(Pnt, Pnt)> = [&sections[0], &sections[sections.len() - 1]]
+            .iter()
+            .map(|s| {
+                let c = s.iter().fold(Pnt::origin(), |a, p| a + *p) * (1.0 / s.len() as f64);
+                (c, newell(s).normalized())
+            })
+            .collect();
+        let mut sheet = TriMesh::new();
+        for t in &mesh.tris {
+            let p = [mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]];
+            let on_cap = ends
+                .iter()
+                .any(|(c, n)| p.iter().all(|q| (*q - *c).dot(*n).abs() < 1e-7));
+            if !on_cap {
+                sheet.push_triangle(p[0], p[1], p[2]);
+            }
+        }
+        state.operations.insert(
+            id.to_string(),
+            OpResult {
+                solid,
+                cut: is_cut,
+                shape: OpShape::Sheet(sheet),
+            },
+        );
+        return;
+    }
     state.operations.insert(
         id.to_string(),
         OpResult {
@@ -1366,7 +2348,16 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
                 .collect()
         }
     };
-    let solid = loft_sections(&sections);
+    // a closed path (an intersection loop, ...) skins round without caps
+    let closed = helix.is_none()
+        && path.len() > 3
+        && (path[0] - path[path.len() - 1]).norm()
+            < 1e-6 * (path[1] - path[0]).norm().max(1e-9) * 1e3;
+    let solid = if closed {
+        crate::features::skin(&sections[..sections.len() - 1], true)
+    } else {
+        loft_sections(&sections)
+    };
     let shape = match helix {
         Some(h) if twist == 0.0 => OpShape::Helical(crate::thread::HelicalSweep {
             section: base.clone(),
@@ -1491,175 +2482,6 @@ fn op_stitch(state: &mut State, id: &str, node: &DagNode) {
             shape: OpShape::Other,
         },
     );
-}
-
-// ===================================================================
-// Sheet-metal operations
-// ===================================================================
-
-fn op_sm_base_flange(state: &mut State, id: &str, node: &DagNode) {
-    let plane = op_plane(state, node);
-    let thickness = state
-        .resolve_num(&dep_id(&node.deps, "thickness"))
-        .unwrap_or(1.0);
-    let direction = dep_id(&node.deps, "direction")
-        .and_then(|d| state.strings.get(&d).cloned())
-        .unwrap_or_else(|| "positive".to_string());
-    let profile_id = match dep_id(&node.deps, "profile").or_else(|| dep_id(&node.deps, "shape")) {
-        Some(p) => p,
-        None => return,
-    };
-    let loop_pts = match resolve_shape_loop(state, &profile_id, &plane) {
-        Some(p) if p.len() >= 3 => p,
-        _ => return,
-    };
-    let normal = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized();
-    let (start_off, end_off) = match direction.as_str() {
-        "negative" => (-thickness, 0.0),
-        "both" => (-thickness / 2.0, thickness / 2.0),
-        _ => (0.0, thickness), // "positive"
-    };
-    let offset = normal * start_off;
-    let vec = normal * (end_off - start_off);
-    let shifted: Vec<Pnt> = loop_pts.iter().map(|p| *p + offset).collect();
-    let face = make_face(make_polygon(&shifted));
-    let solid = make_prism(&face, vec);
-    state.sm_bodies.insert(
-        id.to_string(),
-        SmBody {
-            solid: solid.clone(),
-            thickness,
-            plane,
-        },
-    );
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_to_solid(state: &mut State, id: &str, node: &DagNode) {
-    let body_id = match dep_id(&node.deps, "body") {
-        Some(b) => b,
-        None => return,
-    };
-    let solid = if let Some(sm) = state.sm_bodies.get(&body_id).cloned() {
-        sm.solid
-    } else if let Some(op) = state.operations.get(&body_id).cloned() {
-        op.solid
-    } else {
-        return;
-    };
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_edge_flange(state: &mut State, id: &str, node: &DagNode) {
-    let body_id = match dep_id(&node.deps, "body") {
-        Some(b) => b,
-        None => return,
-    };
-    let length = state
-        .resolve_num(&dep_id(&node.deps, "length"))
-        .unwrap_or(20.0);
-    let bend_angle_deg = state
-        .resolve_num(&dep_id(&node.deps, "bend_angle"))
-        .unwrap_or(90.0);
-
-    // Retrieve the parent sm body (or promote an operation to one).
-    let parent = if let Some(sm) = state.sm_bodies.get(&body_id).cloned() {
-        sm
-    } else if let Some(op) = state.operations.get(&body_id).cloned() {
-        let t = 2.0; // default thickness guess
-        SmBody {
-            solid: op.solid,
-            thickness: t,
-            plane: Trsf::identity(),
-        }
-    } else {
-        return;
-    };
-
-    let bb = parent.solid.bbox();
-    let t = parent.thickness;
-    let dx = bb.max[0] - bb.min[0];
-    let dy = bb.max[1] - bb.min[1];
-    let bend_rad = bend_angle_deg.to_radians();
-    let flange_z = (length * bend_rad.sin()).max(1e-3);
-
-    // Attach a simple perpendicular flange to the longer horizontal edge.
-    let flange = if dy >= dx {
-        make_box(
-            Pnt::new(bb.max[0] - t, bb.min[1], bb.max[2]),
-            t,
-            dy,
-            flange_z,
-        )
-    } else {
-        make_box(
-            Pnt::new(bb.min[0], bb.max[1] - t, bb.max[2]),
-            dx,
-            t,
-            flange_z,
-        )
-    };
-
-    let new_solid = fuse(&parent.solid, &flange);
-    state.sm_bodies.insert(
-        id.to_string(),
-        SmBody {
-            solid: new_solid.clone(),
-            thickness: t,
-            plane: parent.plane,
-        },
-    );
-    state.operations.insert(
-        id.to_string(),
-        OpResult {
-            solid: new_solid,
-            cut: false,
-            shape: OpShape::Other,
-        },
-    );
-}
-
-fn op_sm_passthrough(state: &mut State, id: &str, node: &DagNode) {
-    let ty = state
-        .type_of
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| "SheetMetal".into());
-    state.error(format!(
-        "{ty}#{id}: bend/unfold not modelled by the IronStream kernel; the flat body is shown"
-    ));
-    let body_id = dep_id(&node.deps, "body")
-        .or_else(|| dep_id(&node.deps, "solid"))
-        .or_else(|| dep_id(&node.deps, "operation"));
-    if let Some(bid) = body_id {
-        if let Some(sm) = state.sm_bodies.get(&bid).cloned() {
-            state.sm_bodies.insert(id.to_string(), sm.clone());
-            state.operations.insert(
-                id.to_string(),
-                OpResult {
-                    solid: sm.solid,
-                    cut: false,
-                    shape: OpShape::Other,
-                },
-            );
-        } else if let Some(op) = state.operations.get(&bid).cloned() {
-            state.operations.insert(id.to_string(), op);
-        }
-    }
 }
 
 // ===================================================================
@@ -1966,6 +2788,9 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
         if let Some(local) = state.part_cache.get(&key) {
             let solid = local.transformed(&frame);
             state.used_parts.insert(key);
+            if let Some(p) = state.flat_cache.get(&key).cloned() {
+                state.flat_patterns.insert(id.to_string(), p);
+            }
             if state.preexisting_parts.contains(&key) {
                 state.stats.parts_cached += 1;
             } else {
@@ -2006,47 +2831,68 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
             ));
         }
     }
-    // Batch each run of consecutive same-direction operations into ONE
-    // boolean (as castiron does): A op (B u C) equals the sequential form, the
-    // union of disjoint tools is a cheap concatenation, and the body is cut or
-    // fused once instead of being re-fragmented by every stud or hole.
-    let mut ops: Vec<OpResult> = op_ids
-        .iter()
-        .filter_map(|i| state.operations.get(i).cloned())
-        .collect();
-    fold_coaxial_bores(&mut ops, state.mesh_params);
-    fold_threads(&mut ops, state.mesh_params);
+    // An `OpShape::Edit` op takes its input's place in the pending run (or
+    // is a feature of its own); an `OpShape::Modify` op edits the body built
+    // so far. The plain runs between modifiers are batched.
     let mut body = Solid::empty();
-    let mut i = 0;
-    while i < ops.len() {
-        let is_cut = ops[i].cut;
-        let mut j = i;
-        let mut tools: Vec<Solid> = Vec::new();
-        while j < ops.len() && ops[j].cut == is_cut {
-            tools.push(ops[j].solid.clone());
-            j += 1;
-        }
-        let tool = if tools.len() == 1 {
-            tools.pop().unwrap()
-        } else {
-            fuse_all(&tools)
+    let mut run: Vec<(String, OpResult)> = Vec::new();
+    for oid in &op_ids {
+        let Some(op) = state.operations.get(oid).cloned() else {
+            continue;
         };
-        if is_cut {
-            body = cut(&body, &tool);
-        } else {
-            body = fuse(&body, &tool);
+        match &op.shape {
+            OpShape::Edit(input) => match run.iter().position(|(o, _)| o == input) {
+                Some(k) => run[k] = (oid.clone(), op),
+                None => run.push((oid.clone(), op)),
+            },
+            OpShape::Modify(m) => {
+                let ops = std::mem::take(&mut run).into_iter().map(|x| x.1).collect();
+                body = apply_run(body, ops, state.mesh_params);
+                body = (m.0)(&body);
+            }
+            _ => run.push((oid.clone(), op)),
         }
-        i = j;
+        if std::env::var("ISDAG_DEBUG").is_ok() {
+            eprintln!(
+                "part {name}: after {oid} body vol={:.3} (pending {})",
+                body.volume(),
+                run.len()
+            );
+        }
     }
+    let body = apply_run(
+        body,
+        run.into_iter().map(|x| x.1).collect(),
+        state.mesh_params,
+    );
     // No part-frame transform here: every sketch plane already chains through
     // `top_frame` up to the (assembly-positioned) part frame, so operation
     // solids are world-placed. Applying the part frame again put assembly
     // parts at twice their offset (LegoRow, gear_pair, Playground, PrusaI3).
     let solid = body.cleaned(1e-6);
+    // replicad exports a DXF for a part whose body is the flat solid itself:
+    // its one built operation is a `SheetMetalToSolid` of an `Unfold`.
+    let built: Vec<&String> = op_ids
+        .iter()
+        .filter(|o| state.operations.contains_key(*o))
+        .collect();
+    let pattern = match built.as_slice() {
+        [only] => match &state.operations[*only].shape {
+            OpShape::Flat(p) => Some(p.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(p) = &pattern {
+        state.flat_patterns.insert(id.to_string(), p.clone());
+    }
     let inst = if let Some(Role::Build(key)) = role {
         state
             .part_cache
             .insert(key, solid.transformed(&instance::inverse(&frame)));
+        if let Some(p) = pattern {
+            state.flat_cache.insert(key, p);
+        }
         state.used_parts.insert(key);
         Some(PartInstance {
             key: format!("{key:032x}"),
@@ -2065,6 +2911,71 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
         },
     );
     state.part_order.push(id.to_string());
+}
+
+/// Whether two solids are the same geometry (equal bounds and volume).
+fn same_solid(a: &Solid, b: &Solid) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let (ba, bb) = (a.bbox(), b.bbox());
+    let span = (0..3)
+        .map(|k| ba.max[k] - ba.min[k])
+        .fold(0.0, f64::max)
+        .max(1e-9);
+    (0..3).all(|k| {
+        (ba.min[k] - bb.min[k]).abs() < 1e-9 * span && (ba.max[k] - bb.max[k]).abs() < 1e-9 * span
+    }) && (a.volume() - b.volume()).abs() < 1e-9 * a.volume().abs().max(1e-12)
+        && a.mesh().tris.len() == b.mesh().tris.len()
+}
+
+/// Combine a run of plain operations into `body`: each stretch of
+/// consecutive same-direction operations becomes ONE boolean (as castiron
+/// does): A op (B u C) equals the sequential form, the union of disjoint tools
+/// is a cheap concatenation, and the body is cut or fused once instead of
+/// being re-fragmented by every stud or hole.
+pub(crate) fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams) -> Solid {
+    if ops.is_empty() {
+        return body;
+    }
+    fold_coaxial_bores(&mut ops, mp);
+    fold_threads(&mut ops, mp);
+    let mut i = 0;
+    while i < ops.len() {
+        let is_cut = ops[i].cut;
+        let mut j = i;
+        let mut tools: Vec<Solid> = Vec::new();
+        while j < ops.len() && ops[j].cut == is_cut {
+            // a tool identical to one already in the run (a mirror of a
+            // symmetric feature) adds nothing, and the mesh union of two
+            // coincident solids is degenerate
+            let s = &ops[j].solid;
+            if !tools
+                .iter()
+                .chain(std::iter::once(&body))
+                .any(|t| same_solid(t, s))
+            {
+                tools.push(s.clone());
+            }
+            j += 1;
+        }
+        if tools.is_empty() {
+            i = j;
+            continue;
+        }
+        let tool = if tools.len() == 1 {
+            tools.pop().unwrap()
+        } else {
+            fuse_all(&tools)
+        };
+        if is_cut {
+            body = cut(&body, &tool);
+        } else {
+            body = fuse(&body, &tool);
+        }
+        i = j;
+    }
+    body
 }
 
 // ===================================================================
@@ -2113,7 +3024,29 @@ pub fn compile(input: &CompilerInputDag, state: &mut State) {
         }
     }
     state.preexisting_parts = state.part_cache.keys().copied().collect();
-    state.plan = instance::plan(input, &names, &state.preexisting_parts);
+    // Part shapes the compile does not hold may still be known outside it
+    // (`State::part_source`): fetched here, they are placed like held ones.
+    let mut source = state.part_source.take();
+    let mut fetched: std::collections::HashMap<instance::Key, Solid> = Default::default();
+    let held = &state.preexisting_parts;
+    let plan = instance::plan(input, &names, &mut |key| {
+        if held.contains(&key) || fetched.contains_key(&key) {
+            return true;
+        }
+        match source.as_mut().and_then(|fetch| fetch(key)) {
+            Some(solid) => {
+                fetched.insert(key, solid);
+                true
+            }
+            None => false,
+        }
+    });
+    state.plan = plan;
+    state.part_source = source;
+    for (key, solid) in fetched {
+        state.preexisting_parts.insert(key);
+        state.part_cache.insert(key, solid);
+    }
     for id in input.topo_order() {
         let Some(node) = input.node(&id) else {
             continue;
@@ -2141,4 +3074,10 @@ pub fn compile(input: &CompilerInputDag, state: &mut State) {
         }
         dispatch(state, &type_name, &id, node);
     }
+}
+
+/// A closed sketch shape's loop in sketch-local coordinates (for previews).
+pub fn shape_loop_local(state: &State, shape_id: &str) -> Option<Vec<P2>> {
+    resolve_shape_loop(state, shape_id, &Trsf::identity())
+        .map(|l| l.iter().map(|p| P2 { x: p.x, y: p.y }).collect())
 }

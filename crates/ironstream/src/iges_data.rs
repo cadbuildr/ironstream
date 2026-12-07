@@ -26,11 +26,9 @@ pub fn init() {
 
 /// Returns a Protocol from IGESData (avoids to create it)
 pub fn protocol() -> IgesDataProtocol {
-    PROTOCOL.get_or_init(|| {
-        // Ensure initialization
-        init();
-        IgesDataProtocol
-    }).clone()
+    // Initializing from inside get_or_init (via init()) re-enters the
+    // OnceLock and deadlocks; init() and this share one initializer.
+    PROTOCOL.get_or_init(|| IgesDataProtocol).clone()
 }
 
 #[cfg(test)]

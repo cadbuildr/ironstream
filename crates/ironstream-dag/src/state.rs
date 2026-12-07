@@ -8,14 +8,9 @@
 use ironstream::prelude::*;
 use std::collections::{HashMap, HashSet};
 
-/// A sheet-metal body: the accumulated solid plus the original thickness and
-/// base plane (used by EdgeFlange to compute perpendicular flanges).
-#[derive(Clone, Debug)]
-pub struct SmBody {
-    pub solid: Solid,
-    pub thickness: f64,
-    pub plane: Trsf,
-}
+/// A sheet-metal body and its flange / bend records (see
+/// [`crate::nodes::sheet_metal`]).
+pub use crate::nodes::sheet_metal::{SmBody, SmEdgeRef};
 
 /// A 2D point in some sketch's local plane coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -32,6 +27,8 @@ pub enum Curve2 {
     /// A circular arc from p1 to p2 bulging through a sagitta `bulge`
     /// (perpendicular offset of the midpoint), discretized on demand.
     Arc { p1: String, p2: String, bulge: f64 },
+    /// A sampled curve (an interpolated Spline), endpoints included.
+    Poly { pts: Vec<P2> },
 }
 
 /// A closed 2D profile: an ordered list of sketch curves forming a loop.
@@ -92,6 +89,19 @@ pub enum OpShape {
     },
     /// Helical sweep of a planar section (no twist).
     Helical(crate::thread::HelicalSweep),
+    /// An edit of input operation `.0` (Fillet / Shell / ... with a
+    /// `solid`): in a part that lists that input, its solid takes the input's
+    /// place (replicad's fold); otherwise it is a feature of its own.
+    Edit(String),
+    /// An edit of the part's running body (no `solid` input), applied when
+    /// the part is assembled; the op's own solid is empty.
+    Modify(crate::features::Modifier),
+    /// An open surface (SurfaceLoft, ExtrudedSurface, ...): the sheet's
+    /// triangles, for Thicken. The op's solid is the same mesh.
+    Sheet(TriMesh),
+    /// `SheetMetalToSolid` of an `Unfold`: a plain solid that also carries
+    /// its 2D flat pattern (DXF export).
+    Flat(FlatPatternRef),
 }
 
 /// A finished part: its combined solid and display name.
@@ -161,6 +171,8 @@ pub struct State {
     pub owner_frame: HashMap<String, String>,
     /// sheet-metal body id -> accumulated SmBody
     pub sm_bodies: HashMap<String, SmBody>,
+    /// EdgeRef node id -> its reference (line / flange side / finder)
+    pub sm_edge_refs: HashMap<String, SmEdgeRef>,
     /// Instancing plan for this compile (see `instance`).
     pub plan: crate::instance::Plan,
     /// part key -> part-local solid, kept across compiles by `Compiler`.
@@ -172,10 +184,35 @@ pub struct State {
     pub used_ops: HashSet<crate::instance::Key>,
     /// Part keys that were already cached when this compile started.
     pub preexisting_parts: HashSet<crate::instance::Key>,
+    /// Where the part-local solid of a part key comes from when `part_cache`
+    /// does not hold it: a cache that outlives the process (see
+    /// [`crate::session`]). Asked once per such key, before the walk.
+    pub part_source: Option<PartSource>,
     pub stats: CompileStats,
     /// node id -> type name (for error messages).
     pub type_of: HashMap<String, String>,
+    /// finder / rule node id -> compiled rule (part-local points)
+    pub rules: HashMap<String, crate::features::Rule>,
+    /// sheet id -> its parameter grid (rows of points, grid[v][u])
+    pub sheet_grids: HashMap<String, Vec<Vec<Pnt>>>,
+    /// shape id -> several sketch-local loops (Text glyphs, outers and holes)
+    pub multi_loops: HashMap<String, Vec<Vec<P2>>>,
+    /// BSpline id -> its interpolation points (refitted per shape, see
+    /// `nodes::curves_extra::profile_curves`)
+    pub bspline_points: HashMap<String, Vec<P2>>,
+    /// Part node id -> its sheet-metal flat pattern (a part whose body is
+    /// one `SheetMetalToSolid` of an `Unfold`, as replicad's DXF export).
+    pub flat_patterns: HashMap<String, FlatPatternRef>,
+    /// Part key -> flat pattern, kept across compiles by `Compiler` (an
+    /// instanced part reuses its source's pattern; its ops are not built).
+    pub flat_cache: HashMap<crate::instance::Key, FlatPatternRef>,
 }
+
+/// Looks a part key up outside the compile (see [`State::part_source`]).
+pub type PartSource = Box<dyn FnMut(crate::instance::Key) -> Option<Solid>>;
+
+/// A shared sheet-metal flat pattern (see [`crate::nodes::sheet_metal::FlatPattern`]).
+pub type FlatPatternRef = std::sync::Arc<crate::nodes::sheet_metal::FlatPattern>;
 
 impl State {
     pub fn new() -> Self {
