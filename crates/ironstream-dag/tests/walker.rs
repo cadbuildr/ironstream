@@ -134,3 +134,17 @@ fn threads_fold_watertight() {
         assert_eq!(m.open_edge_count(1e-6), 0, "{f}: open edges");
     }
 }
+
+/// Foundation 0.0.0.x writes `sketch.origin` as a `SketchOrigin` node with
+/// `x`/`y` deps. A Lathe about `Line(sketch.origin, Point(0, 1))` must
+/// resolve both axis points (cadbuildr/geneva-drive). Stepped washer profile
+/// x 3..10 (h 2) + x 3..6 (h 3): V = pi * (2 * (100 - 9) + 3 * (36 - 9)) = 263 pi.
+#[test]
+fn lathe_axis_through_legacy_sketch_origin() {
+    let r = compile_json(&fixture("nodes/lathe_sketch_origin_axis.json")).unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.parts.len(), 1);
+    let exact = 263.0 * std::f64::consts::PI;
+    let v = volume(&r);
+    assert!((v - exact).abs() / exact < 0.02, "volume {v}, expected ~{exact}");
+}

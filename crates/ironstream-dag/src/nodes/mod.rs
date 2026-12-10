@@ -59,7 +59,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         }
 
         // ---- 2D geometry -------------------------------------------------
-        "Point" => {
+        "Point" | "SketchOrigin" => {
             let x = state.resolve_num(&dep_id(&node.deps, "x")).unwrap_or(0.0);
             let y = state.resolve_num(&dep_id(&node.deps, "y")).unwrap_or(0.0);
             state.points2d.insert(id.to_string(), P2 { x, y });
@@ -279,7 +279,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 }
             }
         }
-        "Material" | "SketchOrigin" | "Color" => {}
+        "Material" | "Color" => {}
 
         other => {
             // foundation convenience nodes (@expand) carry a `result` dep
