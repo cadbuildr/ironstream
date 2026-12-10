@@ -26,3 +26,7 @@ path = "tests/occt_suite.rs"
 [[test]]
 name = "parity"
 path = "tests/parity.rs"
+
+[[test]]
+name = "layered_booleans"
+path = "tests/layered_booleans.rs"

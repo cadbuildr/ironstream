@@ -468,6 +468,53 @@ pub fn subtract(a: &TriMesh, b: &TriMesh) -> TriMesh {
     })
 }
 
+/// A ∪ B₁ ∪ … ∪ Bₙ for tools whose bounding boxes are pairwise disjoint.
+///
+/// One small tree per tool instead of one tree over all of them: a single
+/// tree over n scattered tools picks splitting planes that slice through
+/// every other tool and through A's large faces, so its cost grows with n²
+/// and fragments A. Here each tool's tree culls by its own AABB, so A's
+/// polygons only meet the planes of the tools they actually touch. Correct
+/// only when no two tools overlap (the caller groups them so).
+pub fn union_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
+    let pa = mesh_to_polygons(a);
+    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
+    run_csg(move || {
+        let ta = Tree::new(&pa);
+        let mut a1 = pa;
+        let mut out = Vec::new();
+        for pb in pbs {
+            let tb = Tree::new(&pb);
+            a1 = tb.clip(a1);
+            let b1 = ta.clip(pb);
+            out.extend(flipped(ta.clip(flipped(b1))));
+        }
+        a1.extend(out);
+        polygons_to_mesh(&a1)
+    })
+}
+
+/// A \ (B₁ ∪ … ∪ Bₙ) for tools whose bounding boxes are pairwise disjoint;
+/// see [`union_many`] for why the tools get one tree each.
+pub fn subtract_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
+    let pa = mesh_to_polygons(a);
+    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
+    run_csg(move || {
+        let mut ta = Tree::new(&pa);
+        ta.invert();
+        let mut a1 = flipped(pa);
+        let mut out = Vec::new();
+        for pb in pbs {
+            let tb = Tree::new(&pb);
+            a1 = tb.clip(a1);
+            let b1 = ta.clip(pb);
+            out.extend(flipped(ta.clip(flipped(b1))));
+        }
+        a1.extend(out);
+        polygons_to_mesh(&flipped(a1))
+    })
+}
+
 /// A ∩ B (`BRepAlgoAPI_Common`).
 pub fn intersect(a: &TriMesh, b: &TriMesh) -> TriMesh {
     let (pa, pb) = (mesh_to_polygons(a), mesh_to_polygons(b));
