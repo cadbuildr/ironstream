@@ -6743,7 +6743,7 @@ pub mod osd_osd_error;
 
 /// Common imports for kernel users.
 pub mod prelude {
-    pub use crate::brep_algo_api::{common, cut, fuse, fuse_all};
+    pub use crate::brep_algo_api::{common, cut, cut_all, fuse, fuse_all};
     pub use crate::brep_builder_api::{make_face, make_face_with_holes, make_polygon, transform};
     pub use crate::brep_prim_api::{
         make_box, make_box_centered_xy, make_cone, make_cylinder, make_prism, make_revol,

@@ -2963,16 +2963,14 @@ pub(crate) fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams)
             i = j;
             continue;
         }
-        let tool = if tools.len() == 1 {
-            tools.pop().unwrap()
+        // one pass per run: the tools are not fused into one solid first
+        // (see `cut_all` / `fuse_all`: scattered tools stay one CSG pass)
+        body = if is_cut {
+            cut_all(&body, &tools)
         } else {
+            tools.insert(0, body);
             fuse_all(&tools)
         };
-        if is_cut {
-            body = cut(&body, &tool);
-        } else {
-            body = fuse(&body, &tool);
-        }
         i = j;
     }
     body
