@@ -175,11 +175,12 @@ fn split_polygon(
     }
 }
 
-#[derive(Default)]
+/// One partition node; children are indices into the tree's arena.
+#[derive(Clone, Copy)]
 struct Node {
-    plane: Option<Plane>,
-    front: Option<Box<Node>>,
-    back: Option<Box<Node>>,
+    plane: Plane,
+    front: Option<u32>,
+    back: Option<u32>,
 }
 
 /// Pick a partition plane among a few candidate polygons: the one that splits
@@ -227,82 +228,103 @@ fn choose_splitter(polygons: &[Polygon]) -> Plane {
     best
 }
 
-impl Node {
+/// The partition tree of one solid, stored as an arena and walked with
+/// explicit work lists. A convex tessellation (a sphere, a cylinder) turns
+/// into a chain as deep as its face count, and recursion that deep overflows
+/// the small native stack a browser gives a Web Worker running the wasm
+/// kernel (natively each CSG pass runs on a thread with a 256 MB stack).
+#[derive(Default)]
+struct Nodes {
+    nodes: Vec<Node>,
+}
+
+impl Nodes {
     /// Build a classification tree. Coplanar fragments are absorbed by the
     /// node's plane (classification never needs them back), so the tree holds
     /// planes only — the boundary polygons we output are never fragmented by
     /// their own solid's partition.
-    fn build(&mut self, polygons: Vec<Polygon>) {
+    fn build(polygons: Vec<Polygon>) -> Nodes {
+        let mut tree = Nodes::default();
         if polygons.is_empty() {
-            return;
+            return tree;
         }
-        let plane = *self.plane.get_or_insert_with(|| choose_splitter(&polygons));
-        let mut cf = Vec::new();
-        let mut cb = Vec::new();
-        let mut front = Vec::new();
-        let mut back = Vec::new();
-        for p in polygons {
-            split_owned(&plane, p, &mut cf, &mut cb, &mut front, &mut back);
+        // (node to fill, its polygons, where to link it in its parent)
+        let mut work: Vec<(Vec<Polygon>, Option<(u32, bool)>)> = vec![(polygons, None)];
+        while let Some((polygons, link)) = work.pop() {
+            let plane = choose_splitter(&polygons);
+            let id = tree.nodes.len() as u32;
+            tree.nodes.push(Node { plane, front: None, back: None });
+            if let Some((parent, is_front)) = link {
+                let parent = &mut tree.nodes[parent as usize];
+                if is_front {
+                    parent.front = Some(id);
+                } else {
+                    parent.back = Some(id);
+                }
+            }
+            let mut cf = Vec::new();
+            let mut cb = Vec::new();
+            let mut front = Vec::new();
+            let mut back = Vec::new();
+            for p in polygons {
+                split_owned(&plane, p, &mut cf, &mut cb, &mut front, &mut back);
+            }
+            if !back.is_empty() {
+                work.push((back, Some((id, false))));
+            }
+            if !front.is_empty() {
+                work.push((front, Some((id, true))));
+            }
         }
-        if !front.is_empty() {
-            self.front
-                .get_or_insert_with(|| Box::new(Node::default()))
-                .build(front);
-        }
-        if !back.is_empty() {
-            self.back
-                .get_or_insert_with(|| Box::new(Node::default()))
-                .build(back);
-        }
+        tree
     }
 
-    /// Return the subset of `polygons` that lies outside this node's solid.
+    /// Return the subset of `polygons` that lies outside this tree's solid,
+    /// in the order the recursive front-then-back walk produces.
     fn clip_polygons(&self, polygons: Vec<Polygon>) -> Vec<Polygon> {
-        let plane = match self.plane {
-            Some(p) => p,
-            None => return polygons,
-        };
-        let mut coplanar_front = Vec::new();
-        let mut coplanar_back = Vec::new();
-        let mut front = Vec::new();
-        let mut back = Vec::new();
-        for p in polygons {
-            split_owned(
-                &plane,
-                p,
-                &mut coplanar_front,
-                &mut coplanar_back,
-                &mut front,
-                &mut back,
-            );
+        if self.nodes.is_empty() {
+            return polygons;
         }
-        // Coplanar-front fragments lie outside on this plane; coplanar-back are
-        // on it but facing inward — route them with front/back respectively.
-        front.extend(coplanar_front);
-        back.extend(coplanar_back);
-        let mut front = match &self.front {
-            Some(node) => node.clip_polygons(front),
-            None => front,
-        };
-        let back = match &self.back {
-            Some(node) => node.clip_polygons(back),
-            None => Vec::new(), // inside the solid -> discard
-        };
-        front.extend(back);
-        front
+        let mut out = Vec::new();
+        let mut work: Vec<(u32, Vec<Polygon>)> = vec![(0, polygons)];
+        while let Some((id, polygons)) = work.pop() {
+            let node = self.nodes[id as usize];
+            let mut coplanar_front = Vec::new();
+            let mut coplanar_back = Vec::new();
+            let mut front = Vec::new();
+            let mut back = Vec::new();
+            for p in polygons {
+                split_owned(
+                    &node.plane,
+                    p,
+                    &mut coplanar_front,
+                    &mut coplanar_back,
+                    &mut front,
+                    &mut back,
+                );
+            }
+            // Coplanar-front fragments lie outside on this plane; coplanar-back
+            // are on it but facing inward — route them with front/back.
+            front.extend(coplanar_front);
+            back.extend(coplanar_back);
+            // Back is processed after front (LIFO): push it first. Without a
+            // back child the back polygons are inside the solid -> discard.
+            if let Some(b) = node.back {
+                work.push((b, back));
+            }
+            match node.front {
+                Some(f) => work.push((f, front)),
+                None => out.extend(front),
+            }
+        }
+        out
     }
 
     fn invert(&mut self) {
-        if let Some(plane) = &mut self.plane {
-            plane.flip();
+        for node in &mut self.nodes {
+            node.plane.flip();
+            std::mem::swap(&mut node.front, &mut node.back);
         }
-        if let Some(f) = &mut self.front {
-            f.invert();
-        }
-        if let Some(b) = &mut self.back {
-            b.invert();
-        }
-        std::mem::swap(&mut self.front, &mut self.back);
     }
 }
 
@@ -323,7 +345,7 @@ fn poly_aabb(p: &Polygon) -> Aabb {
 /// A solid's classification tree plus its bounds. `inverted` = the tree
 /// describes the complement of the solid.
 struct Tree {
-    root: Node,
+    root: Nodes,
     lo: [f64; 3],
     hi: [f64; 3],
     inverted: bool,
@@ -340,8 +362,7 @@ impl Tree {
                 hi[k] = hi[k].max(b[k]);
             }
         }
-        let mut root = Node::default();
-        root.build(polygons.to_vec());
+        let root = Nodes::build(polygons.to_vec());
         Tree { root, lo, hi, inverted: false }
     }
 
@@ -406,19 +427,31 @@ fn polygons_to_mesh(polys: &[Polygon]) -> TriMesh {
     m
 }
 
-/// Run a boolean op on a thread with a generous stack so deep BSP recursion on
-/// large tessellations cannot overflow the default (small) stack.
+/// Stack size of the thread each native CSG pass runs on.
+#[cfg(not(target_family = "wasm"))]
+static CSG_STACK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(256 << 20);
+
+/// Set the stack size of the thread each native CSG pass runs on (default
+/// 256 MB). Tests shrink it to the order of a browser worker stack so that
+/// recursion depth that only overflows in wasm fails natively too.
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub fn set_csg_stack_size(bytes: usize) {
+    CSG_STACK.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Run a boolean op on its own thread (see [`set_csg_stack_size`]).
 ///
 /// WebAssembly targets have no threads; there the op runs inline on the
-/// caller's stack (wasm engines grow the shadow stack far enough for the
-/// tessellation sizes we mesh at).
+/// caller's stack, which in a browser Web Worker is small (around 1 MB). The
+/// tree walks are iterative so they never need more than that.
 #[cfg(not(target_family = "wasm"))]
 fn run_csg<F>(f: F) -> TriMesh
 where
     F: FnOnce() -> TriMesh + Send + 'static,
 {
     std::thread::Builder::new()
-        .stack_size(256 << 20)
+        .stack_size(CSG_STACK.load(std::sync::atomic::Ordering::Relaxed))
         .spawn(f)
         .expect("spawn csg thread")
         .join()

@@ -7,7 +7,9 @@
 //!
 //! Fixtures are foundation 0.4 DAGs: a disc r = 40 (z -20..0, resp. -10..0)
 //! with 96 blind holes r = 1.6, 8 deep on two bolt circles, resp. 64 spheres
-//! r = 1.5 centred on its top face (an 8 x 8 grid, half sunk).
+//! r = 1.5 centred on its top face (an 8 x 8 grid, half sunk). The chamfer
+//! fixture is the same 96 holes (disc z -10..0) with a 2 mm chamfer on the top
+//! outer edge, as the Prototype viewer makes it from an edge pick.
 
 use ironstream_dag::{compile_json, CompileResult};
 use std::f64::consts::PI;
@@ -55,6 +57,24 @@ fn sixty_four_spheres_fuse_their_upper_halves() {
     let caps = 64.0 * 2.0 / 3.0 * PI * 1.5f64.powi(3);
     assert!(rel(added, caps) < 0.03, "added {added:.1}, caps {caps:.1}");
     // the left fold took 50 s (native) and left 3 open edges on this part
+    let open = s.mesh().welded(1e-6).open_edge_count(1e-6);
+    assert!(open <= 5, "{open} open edges");
+}
+
+/// The viewer's edge pick on the 96-hole disc makes a Chamfer whose `solid`
+/// is the disc extrusion (the face's owner), applied after the 96 cuts.
+/// IronStream applies an edit to its input's body: the cuts must still be in
+/// the result, and the chamfer must take off its own 2 x 2 mm ring.
+#[test]
+fn a_chamfer_after_ninety_six_cuts_keeps_every_hole() {
+    let r = build("many_blind_cuts_96_chamfer");
+    let s = &r.parts[0].solid;
+    let removed = disc(40.0, 10.0) - s.volume();
+    let holes = 96.0 * PI * 1.6 * 1.6 * 8.0;
+    // 2 mm^2 cross-section around the rim, centroid 2/3 mm inside it.
+    let chamfer = 2.0 * 2.0 * PI * (40.0 - 2.0 / 3.0);
+    assert!(rel(removed, holes + chamfer) < 0.03, "removed {removed:.1}, holes + chamfer {:.1}", holes + chamfer);
+    assert!(rel(removed - holes, chamfer) < 0.1, "chamfer took {:.1}, expected {chamfer:.1}", removed - holes);
     let open = s.mesh().welded(1e-6).open_edge_count(1e-6);
     assert!(open <= 5, "{open} open edges");
 }
