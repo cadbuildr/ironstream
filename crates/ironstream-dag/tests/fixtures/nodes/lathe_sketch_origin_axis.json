@@ -1,0 +1,369 @@
+{
+ "DAG": {
+  "0749": {
+   "deps": {
+    "p1": "4f1f",
+    "p2": "482b"
+   },
+   "params": {},
+   "type": 8
+  },
+  "0cd1": {
+   "deps": {
+    "display": "7876",
+    "frame": "de1f",
+    "name": "7eff"
+   },
+   "params": {},
+   "type": 5
+  },
+  "0e19": {
+   "deps": {},
+   "params": {
+    "value": 6.0
+   },
+   "type": 9
+  },
+  "1032": {
+   "deps": {},
+   "params": {
+    "value": 3.0
+   },
+   "type": 9
+  },
+  "184d": {
+   "deps": {
+    "p1": "1ffd",
+    "p2": "4f1f"
+   },
+   "params": {},
+   "type": 8
+  },
+  "1c5a": {
+   "deps": {},
+   "params": {
+    "value": 2.0
+   },
+   "type": 9
+  },
+  "1c64": {
+   "deps": {
+    "x": "0e19",
+    "y": "b619"
+   },
+   "params": {},
+   "type": 4
+  },
+  "1cd2": {
+   "deps": {
+    "lines": [
+     "df47",
+     "184d",
+     "0749",
+     "fdb9",
+     "393a",
+     "478c"
+    ]
+   },
+   "params": {},
+   "type": 19
+  },
+  "1f47": {
+   "deps": {
+    "x": "e4cb",
+    "y": "8f54"
+   },
+   "params": {},
+   "type": 4
+  },
+  "1ffd": {
+   "deps": {
+    "x": "406e",
+    "y": "e4cb"
+   },
+   "params": {},
+   "type": 4
+  },
+  "393a": {
+   "deps": {
+    "p1": "1c64",
+    "p2": "6ed2"
+   },
+   "params": {},
+   "type": 8
+  },
+  "406e": {
+   "deps": {},
+   "params": {
+    "value": 10.0
+   },
+   "type": 9
+  },
+  "458b": {
+   "deps": {
+    "frame": "de1f",
+    "line": "ad56"
+   },
+   "params": {},
+   "type": 24
+  },
+  "478c": {
+   "deps": {
+    "p1": "6ed2",
+    "p2": "f7ac"
+   },
+   "params": {},
+   "type": 8
+  },
+  "482b": {
+   "deps": {
+    "x": "0e19",
+    "y": "1c5a"
+   },
+   "params": {},
+   "type": 4
+  },
+  "4e1b": {
+   "deps": {
+    "frame": "6589",
+    "name": "e454",
+    "operations": [
+     "90e2"
+    ],
+    "planes": [
+     "0cd1"
+    ]
+   },
+   "params": {},
+   "type": 14
+  },
+  "4f1f": {
+   "deps": {
+    "x": "406e",
+    "y": "1c5a"
+   },
+   "params": {},
+   "type": 4
+  },
+  "6589": {
+   "deps": {
+    "display": "7876",
+    "name": "f94e"
+   },
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "type": 6
+  },
+  "6ed2": {
+   "deps": {
+    "x": "1032",
+    "y": "b619"
+   },
+   "params": {},
+   "type": 4
+  },
+  "7876": {
+   "deps": {},
+   "params": {
+    "value": false
+   },
+   "type": 11
+  },
+  "7eff": {
+   "deps": {},
+   "params": {
+    "value": "XZ"
+   },
+   "type": 12
+  },
+  "8f54": {
+   "deps": {},
+   "params": {
+    "value": 1.0
+   },
+   "type": 9
+  },
+  "90e2": {
+   "deps": {
+    "axis": "458b",
+    "cut": "7876",
+    "shape": "1cd2",
+    "sketch": "96e1"
+   },
+   "params": {},
+   "type": 23
+  },
+  "96e1": {
+   "deps": {
+    "elements": [
+     "a3d2",
+     "f7ac",
+     "1ffd",
+     "4f1f",
+     "482b",
+     "1c64",
+     "6ed2",
+     "df47",
+     "184d",
+     "0749",
+     "fdb9",
+     "393a",
+     "478c",
+     "1cd2",
+     "1f47",
+     "ad56"
+    ],
+    "origin": "a3d2",
+    "plane": "0cd1"
+   },
+   "params": {},
+   "type": 3
+  },
+  "a09b": {
+   "deps": {},
+   "params": {
+    "value": "XZ_frame"
+   },
+   "type": 12
+  },
+  "a3d2": {
+   "deps": {
+    "x": "e4cb",
+    "y": "e4cb"
+   },
+   "params": {},
+   "type": 13
+  },
+  "ad56": {
+   "deps": {
+    "p1": "a3d2",
+    "p2": "1f47"
+   },
+   "params": {},
+   "type": 8
+  },
+  "b619": {
+   "deps": {},
+   "params": {
+    "value": 5.0
+   },
+   "type": 9
+  },
+  "de1f": {
+   "deps": {
+    "display": "7876",
+    "name": "a09b",
+    "top_frame": "6589"
+   },
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     0.7071067811865476,
+     0.7071067811865475,
+     0.0,
+     0.0
+    ]
+   },
+   "type": 6
+  },
+  "df47": {
+   "deps": {
+    "p1": "f7ac",
+    "p2": "1ffd"
+   },
+   "params": {},
+   "type": 8
+  },
+  "e454": {
+   "deps": {},
+   "params": {
+    "value": "part0"
+   },
+   "type": 12
+  },
+  "e4cb": {
+   "deps": {},
+   "params": {
+    "value": 0.0
+   },
+   "type": 9
+  },
+  "f7ac": {
+   "deps": {
+    "x": "1032",
+    "y": "e4cb"
+   },
+   "params": {},
+   "type": 4
+  },
+  "f94e": {
+   "deps": {},
+   "params": {
+    "value": "origin"
+   },
+   "type": 12
+  },
+  "fdb9": {
+   "deps": {
+    "p1": "482b",
+    "p2": "1c64"
+   },
+   "params": {},
+   "type": 8
+  }
+ },
+ "rootNodeId": "4e1b",
+ "serializableNodes": {
+  "Arc": 31,
+  "Assembly": 1,
+  "AssemblyRoot": 15,
+  "Axis": 24,
+  "BoolParameter": 11,
+  "Chamfer": 27,
+  "Circle": 16,
+  "CustomClosedShape": 30,
+  "Ellipse": 22,
+  "Extrusion": 2,
+  "Fillet": 26,
+  "FloatParameter": 9,
+  "Frame": 6,
+  "Helix3D": 33,
+  "Hexagon": 25,
+  "Hole": 20,
+  "IntParameter": 10,
+  "Lathe": 23,
+  "Line": 8,
+  "Loft": 28,
+  "Material": 21,
+  "Part": 0,
+  "PartRoot": 14,
+  "Plane": 5,
+  "Point": 4,
+  "Point3D": 35,
+  "Polygon": 19,
+  "Rectangle": 17,
+  "SVGShape": 32,
+  "Shell": 29,
+  "Sketch": 3,
+  "SketchOrigin": 13,
+  "Square": 18,
+  "StringParameter": 12,
+  "Sweep": 34
+ },
+ "version": "2.0"
+}
