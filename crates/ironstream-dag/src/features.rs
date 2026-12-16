@@ -651,6 +651,55 @@ pub fn skin(rings: &[Vec<Pnt>], closed: bool) -> Solid {
     solid_from_tris(m)
 }
 
+/// Why a blend of `size` cannot fit on the convex `edges` of `solid`, or None
+/// when it fits. A fillet (or chamfer) meets each face of an edge at a line
+/// `k` away from the edge; when that line falls off the face, the blend has no
+/// room. OCCT raises for these, so a build must not quietly keep the input
+/// body instead (#1800 in cadbuildr/monorepo).
+pub fn blend_misfit(
+    solid: &Solid,
+    edges: &[Edge],
+    size: f64,
+    size_end: Option<f64>,
+    mode: BlendMode,
+    size2: Option<f64>,
+) -> Option<String> {
+    let convex: Vec<&Edge> = edges.iter().filter(|e| e.convex()).collect();
+    if convex.is_empty() || !(size > 0.0) {
+        return None;
+    }
+    let mesh = solid.mesh();
+    let size_max = size_end.map_or(size, |s1| size.max(s1));
+    let what = if mode == BlendMode::Chamfer { "distance" } else { "radius" };
+    for e in convex {
+        let th = e.t1.dot(e.t2).clamp(-1.0, 1.0).acos();
+        let (k1, k2) = if mode == BlendMode::Chamfer {
+            (size_max, size2.unwrap_or(size_max))
+        } else {
+            let k = size_max / (th / 2.0).tan();
+            (k, k)
+        };
+        // Test points on the tangent lines, a hair inside the faces' interior
+        // (just under the surface, just short of the line).
+        let eps = 1e-6 * size_max.max(1.0);
+        let starts = match e.kind {
+            EdgeKind::Line => vec![e.midpoint(), e.a + (e.b - e.a) * 0.25, e.a + (e.b - e.a) * 0.75],
+            EdgeKind::Circle => vec![e.a],
+        };
+        for p in starts {
+            let q1 = p + e.t1 * (k1 * (1.0 - 1e-4)) - e.n1 * eps;
+            let q2 = p + e.t2 * (k2 * (1.0 - 1e-4)) - e.n2 * eps;
+            if !crate::iou::point_in_mesh(&mesh, q1) || !crate::iou::point_in_mesh(&mesh, q2) {
+                return Some(format!(
+                    "{what} {size_max} is larger than the edges allow (the blend runs off a face next to the edge at ({:.3}, {:.3}, {:.3}))",
+                    p.x, p.y, p.z
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
 /// `size_end` makes a straight-edge fillet's radius vary linearly from `size`
 /// at the edge start to `size_end` at its end. Returns the solid and the number
