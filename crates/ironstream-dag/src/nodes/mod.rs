@@ -2656,10 +2656,17 @@ fn fold_threads(ops: &mut Vec<OpResult>, mp: MeshParams) {
                 if !f.coaxial(sw.center, sw.axis, 1e-7 * radius.max(1.0)) {
                     continue;
                 }
+                // The thread's own bore spans the ridge along the axis and
+                // its wall cuts through the ridge. Another coaxial bore (a
+                // nut's insert counterbore, a stepped bore) is skipped, not
+                // folded into: the ridge would be dropped.
+                let len = vec.norm();
+                if !ridge_crosses_bore(&sw, &f, radius, len) {
+                    continue;
+                }
                 // A through-bore's caps lie in the body's end faces; coplanar
                 // faces are where the mesh boolean leaves gaps. Where nothing
                 // is beyond an end, run the tool a little past it.
-                let len = vec.norm();
                 let reach = 1e-3 * len.max(radius).max(1.0);
                 let clear_beyond = |z: f64| {
                     (0..8).all(|k| {
@@ -2752,6 +2759,37 @@ fn fold_threads(ops: &mut Vec<OpResult>, mp: MeshParams) {
             s += 1;
         }
     }
+}
+
+/// Does a helical ridge sit across the wall of a bore of `radius` running
+/// from 0 to `len` along `f`? Every sampled ridge point lies within the
+/// bore's length (a pitch of slack at each end), and the ridge reaches both
+/// inside and outside the bore radius.
+fn ridge_crosses_bore(
+    sw: &crate::thread::HelicalSweep,
+    f: &crate::thread::AxisFrame,
+    radius: f64,
+    len: f64,
+) -> bool {
+    let turns = sw.height / sw.pitch;
+    let (mut zlo, mut zhi) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut rlo, mut rhi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in 0..=8 {
+        let t = i as f64 / 8.0;
+        let ang = sw.sign * 2.0 * PI * turns * t;
+        for p in &sw.section {
+            let q = sw.center + rot_vec(*p - sw.center, sw.axis, ang) + sw.axis * (sw.height * t);
+            let d = q - f.o;
+            let z = d.dot(f.u);
+            let r = (d - f.u * z).norm();
+            zlo = zlo.min(z);
+            zhi = zhi.max(z);
+            rlo = rlo.min(r);
+            rhi = rhi.max(r);
+        }
+    }
+    let slack = sw.pitch;
+    zlo >= -slack && zhi <= len + slack && rlo < radius && rhi > radius
 }
 
 /// Sutherland-Hodgman clip of a profile (in a plane containing the axis) to
