@@ -1,0 +1,263 @@
+{
+  "version": 1,
+  "project": "cadbuildr/ironstream",
+  "commit": "c9cfa07f0697822a6070378bf2ab681aaf09a51d",
+  "builtAt": "2026-12-16T06:06:56Z",
+  "foundation": "0.4.2",
+  "renderer": "d41db9e1cc78",
+  "default": "pawn",
+  "entries": [
+    {
+      "id": "pawn",
+      "title": "Pawn",
+      "source": "examples/pawn.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:48eb50e0ca5d5ab74cb73a94542185700308033338c1c82a9c94539b53322114",
+      "parts": 1,
+      "triangles": 11392,
+      "artifacts": {
+        "mesh": {
+          "url": "pawn/mesh.json",
+          "format": "kernel-json",
+          "bytes": 956055,
+          "sha256": "db1e0cf04eb6cede4717776b7ecae6229674fe0b4e3a30c71b8aaf4401f6cd0e"
+        },
+        "glb": {
+          "url": "pawn/model.glb",
+          "bytes": 547652,
+          "sha256": "037507ab264f4c6176fa5bd1744c7b79b93cf5b0b25a6a014662455e3c97a727"
+        },
+        "dag": {
+          "url": "pawn/dag.json",
+          "bytes": 12158,
+          "sha256": "447e68064c304b688a745167dd598600481a0c7bc67f49aae2258a7e04f1dc2b"
+        },
+        "thumbnail": {
+          "url": "pawn/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 51382,
+          "sha256": "bc615dcba0ff1df192deeca263b46d47be64d7fa5d9c9e90c430675c560d0ff1"
+        },
+        "step": {
+          "url": "pawn/step.zip",
+          "files": 1,
+          "bytes": 21506,
+          "sha256": "c2e040ae16f9da00c0784a9bebf4748067db15bb59bba592c95667e30aff5b0b"
+        }
+      }
+    },
+    {
+      "id": "boolean",
+      "title": "Boolean",
+      "source": "examples/boolean.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:f8f44eb05c194cbcba154ed40c66316fa413319500c5a33e6465266c2cb0315b",
+      "parts": 1,
+      "triangles": 1036,
+      "artifacts": {
+        "mesh": {
+          "url": "boolean/mesh.json",
+          "format": "kernel-json",
+          "bytes": 72771,
+          "sha256": "37bf38959774cb7a0ce0f2ec8df5ce00d75152df5c4c9127fd9afbff15a92170"
+        },
+        "glb": {
+          "url": "boolean/model.glb",
+          "bytes": 50588,
+          "sha256": "fadf146a7780f62d04c6ce0bac546d96290c15c86919020ac7b275fdcdfc5228"
+        },
+        "dag": {
+          "url": "boolean/dag.json",
+          "bytes": 14109,
+          "sha256": "763f05fac241594ec963ef723509d037b7f80c31f2693f83d50aa3c139e80c2c"
+        },
+        "thumbnail": {
+          "url": "boolean/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 25134,
+          "sha256": "1ae549e4ba8de506136d7fed213a5ef1ce9d365ffa99df72a972a46c46d36a80"
+        },
+        "step": {
+          "url": "boolean/step.zip",
+          "files": 1,
+          "bytes": 4062,
+          "sha256": "4e2553adc10c2b9af80635ba5b266a8c7334b342c8910eef7dc58d504a55a4bb"
+        }
+      }
+    },
+    {
+      "id": "bracket",
+      "title": "Bracket",
+      "source": "examples/bracket.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:ca56f01d6dbe3a56d30a1c3c2ded07b81e9aac80164fe9aa9da8091e471ae373",
+      "parts": 1,
+      "triangles": 148,
+      "artifacts": {
+        "mesh": {
+          "url": "bracket/mesh.json",
+          "format": "kernel-json",
+          "bytes": 10875,
+          "sha256": "e8d81c59443998d5b73f4efb865234563de7118aee2b033cd35fb74b35d9a76b"
+        },
+        "glb": {
+          "url": "bracket/model.glb",
+          "bytes": 7944,
+          "sha256": "cc538f0cc0b4e8186588f182d31af10a7050f6f9472fdc7d1ee74ff06db42b82"
+        },
+        "dag": {
+          "url": "bracket/dag.json",
+          "bytes": 8243,
+          "sha256": "2ff1a20390405508ff18b9000cae66f76348d19c2b7286f8593e3d1907de65bc"
+        },
+        "thumbnail": {
+          "url": "bracket/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 23289,
+          "sha256": "e0ea59f964f8c35e77663b5609540f59e6f6845357ac28d8519adfadb3c5a48c"
+        },
+        "step": {
+          "url": "bracket/step.zip",
+          "files": 1,
+          "bytes": 12143,
+          "sha256": "c64e08358aa8235a563a24cccfb04d1e50f7fafb383cac7bad9df65b2a62e3ba"
+        }
+      }
+    },
+    {
+      "id": "loft",
+      "title": "Loft",
+      "source": "examples/loft.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:0f2d8c9fc0e1321ff6945521dd2273b43444a31c964829fa923ee64acc616ba6",
+      "parts": 1,
+      "triangles": 4220,
+      "artifacts": {
+        "mesh": {
+          "url": "loft/mesh.json",
+          "format": "kernel-json",
+          "bytes": 336123,
+          "sha256": "92822bf7bf01db80a27985bf4b44fa859c3eeec2c0a7b7c9accd269c44e08070"
+        },
+        "glb": {
+          "url": "loft/model.glb",
+          "bytes": 203400,
+          "sha256": "17a8a6ecfc158609744ac0f72f42a9b69f555595d3d472abc0aab21793242f87"
+        },
+        "dag": {
+          "url": "loft/dag.json",
+          "bytes": 6923,
+          "sha256": "63a3336b6c62bb0d494e91ebfd106e43ff42c2178c1d70ba9dda9fc025e22ac8"
+        },
+        "thumbnail": {
+          "url": "loft/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 29737,
+          "sha256": "7f37633da2499ded7083ada2ed2c262e72ab777ed98cdf5c9569c0394ec8f827"
+        },
+        "step": {
+          "url": "loft/step.zip",
+          "files": 1,
+          "bytes": 437775,
+          "sha256": "ac1c73b82a971dfa52a70950dd0af8dc4c84766f4416dccdf0ad7802283a00bb"
+        }
+      }
+    },
+    {
+      "id": "sweep",
+      "title": "Sweep",
+      "source": "examples/sweep.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:7e5fa844a1253b0828a5b61751abd05f561938fdeaa81ed951719beea1d27e6a",
+      "parts": 1,
+      "triangles": 6268,
+      "artifacts": {
+        "mesh": {
+          "url": "sweep/mesh.json",
+          "format": "kernel-json",
+          "bytes": 534040,
+          "sha256": "ddb40d3692a440fbc6b717300eb717c5efff13dd441cabd38ac71c714466c4e6"
+        },
+        "glb": {
+          "url": "sweep/model.glb",
+          "bytes": 301792,
+          "sha256": "db972625a9c6fe3211788a287f662ae47a279a52401a30d7d8cbbddeb8dc03af"
+        },
+        "dag": {
+          "url": "sweep/dag.json",
+          "bytes": 6718,
+          "sha256": "158f6ca094c4117671e08469d5b4a3f32a717aa2cdd5b35388893ef0e56d5f80"
+        },
+        "thumbnail": {
+          "url": "sweep/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 26273,
+          "sha256": "a1a0d51aa10acd75994ed8383cb6526d36c1cbdd3f2485257bf611756d3dd47f"
+        },
+        "step": {
+          "url": "sweep/step.zip",
+          "files": 1,
+          "bytes": 1452522,
+          "sha256": "3c071453920679410a1948f4c96c4d96f13fc218643b99e20013e3d1f44b1d72"
+        }
+      }
+    },
+    {
+      "id": "star",
+      "title": "Star",
+      "source": "examples/star.py",
+      "params": {},
+      "kernel": "ironstream",
+      "kernelVersion": "0.1.0",
+      "meshCacheKey": "v2:dd57e420572fea7bad74482b436f23681eefbc701cc6f5263a6c9906bf2ca3ca",
+      "parts": 1,
+      "triangles": 36,
+      "artifacts": {
+        "mesh": {
+          "url": "star/mesh.json",
+          "format": "kernel-json",
+          "bytes": 2749,
+          "sha256": "aaa219c7b3c8fcca53ef6699c2d2fa4c2644b39462e6295d242ce93454d3f2fa"
+        },
+        "glb": {
+          "url": "star/model.glb",
+          "bytes": 2596,
+          "sha256": "3e1f77c6f8aa1a31d5a5d08a87e2426d82fa6214366a1eee28f2e67c70e8359a"
+        },
+        "dag": {
+          "url": "star/dag.json",
+          "bytes": 10990,
+          "sha256": "3cd3f487f5075137732a5cb472a5cf8f576d62b286061a7d483668a5a9908715"
+        },
+        "thumbnail": {
+          "url": "star/thumbnail.png",
+          "width": 800,
+          "height": 600,
+          "bytes": 20910,
+          "sha256": "6fdfa7349e7ca7adb98c638f26c8fa386ae14eb7e37d99d42b280087a3904487"
+        },
+        "step": {
+          "url": "star/step.zip",
+          "files": 1,
+          "bytes": 3887,
+          "sha256": "29cf509feb14cbce01c517d3705586fd3d6052539b00ccbfb3438e6ad78f86c4"
+        }
+      }
+    }
+  ]
+}
