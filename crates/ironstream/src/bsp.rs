@@ -267,6 +267,18 @@ impl Nodes {
             let mut front = Vec::new();
             let mut back = Vec::new();
             for p in polygons {
+                // A polygon that carries the partition plane itself is
+                // absorbed here even when its vertices test as spanning it:
+                // a sliver triangle's plane is poorly conditioned, its own
+                // vertices can sit beyond PLANE_EPS, and splitting it would
+                // hand fragments with the same plane to the child, which
+                // picks it again, forever (#1874). Absorbing by identity
+                // means every level removes one plane, so the tree depth is
+                // bounded by the number of distinct planes.
+                if p.plane.n == plane.n && p.plane.w == plane.w {
+                    cf.push(p);
+                    continue;
+                }
                 split_owned(&plane, p, &mut cf, &mut cb, &mut front, &mut back);
             }
             if !back.is_empty() {
