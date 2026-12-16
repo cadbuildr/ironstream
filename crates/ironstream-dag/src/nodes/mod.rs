@@ -240,7 +240,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 .filter_map(|p| state.points2d.get(p).copied())
                 .collect();
             if pts.len() >= 2 {
-                let pts = interpolate_spline(&pts, 16);
+                let pts = interpolate_spline_adaptive(&pts, &state.mesh_params);
                 state.curves.insert(id.to_string(), Curve2::Poly { pts });
             }
         }
