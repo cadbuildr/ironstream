@@ -1,0 +1,13 @@
+# IronStream is a Rust crate (Cargo.toml); this file only carries the
+# CADbuildr project settings, which the Hub and the site host read from
+# pyproject.toml. It defines no Python package.
+
+[tool.cadbuildr.project]
+template = "library"
+
+# .github/workflows/pages.yml pushes docs/ plus the example models to the
+# gh-pages branch; the CADbuildr site host publishes it at
+# https://cadbuildr--ironstream.cadbuildr.io
+[tool.cadbuildr.project.site]
+dir = "."
+branch = "gh-pages"
