@@ -1,0 +1,20 @@
+# How this library's Hub page is set up (docs: project templates).
+# IronStream is a Rust crate, so the Hub picks the library template from the
+# project's kind.
+
+# The 3D views: Foundation doc examples meshed by IronStream. Each file in
+# examples/ builds one part and calls show(); the site builds the same files
+# into its model list (https://cadbuildr--ironstream.cadbuildr.io).
+models:
+  pawn: { title: Chess pawn, file: examples/pawn.py, description: "Arcs and a lathe" }
+  boolean: { title: Boolean, file: examples/boolean.py, description: "A cube with side cylinders (CSG booleans)" }
+  bracket: { title: Sheet-metal bracket, file: examples/bracket.py, description: "Base and edge flange" }
+  loft: { title: Loft, file: examples/loft.py }
+  sweep: { title: Sweep, file: examples/sweep.py, description: "A profile along a spline" }
+  star: { title: Star, file: examples/star.py }
+
+guidance: |
+  IronStream is a B-rep kernel in Rust (crates/; ARCHITECTURE.md). The
+  Python examples in examples/ are only there to show its output on the
+  Hub page and the site. OPENCASCADE_PARITY.md and parity/ track how it
+  compares with OCCT; keep them current when a capability lands.
