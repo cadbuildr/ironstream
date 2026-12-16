@@ -37,7 +37,7 @@ jobs:
           uv tool install --python 3.12 "cadbuildr-cli[mcp]==0.3.1"
           cadbuildr mcp --install-browser
           cp -R docs site
-          cadbuildr artifact build examples/*.py -o site/cadbuildr --python .site-venv/bin/python
+          cadbuildr artifact build examples/pawn.py examples/boolean.py examples/bracket.py examples/loft.py examples/sweep.py examples/star.py -o site/cadbuildr --python .site-venv/bin/python
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
