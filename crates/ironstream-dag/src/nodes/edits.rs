@@ -217,6 +217,15 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             None => {}
         }
     }
+    // With an input body the blend runs now: refuse one that cannot fit
+    // instead of keeping the input unchanged with no error (#1800).
+    if let Some(base) = input_op(state, node) {
+        let edges = features::select_edges(&features::find_edges(&base.solid), &rule);
+        if let Some(why) = features::blend_misfit(&base.solid, &edges, size, size_end, mode, size2) {
+            state.error(format!("{ty}#{id}: {why}"));
+            return;
+        }
+    }
     emit(state, id, node, move |s| {
         let edges = features::select_edges(&features::find_edges(s), &rule);
         features::blend(s, &edges, size, size_end, mode, size2).0
