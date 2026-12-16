@@ -46,6 +46,12 @@
   nav .links { display: flex; gap: 1.4rem; font-size: .85rem; }
   nav .links a { color: var(--muted); }
   nav .links a:hover { color: var(--ember); text-decoration: none; }
+  @media (max-width: 640px) {
+    nav { padding: .8rem 1rem; gap: 1rem; }
+    nav .brand { flex-shrink: 0; }
+    nav .links { min-width: 0; overflow-x: auto; white-space: nowrap; gap: 1rem; scrollbar-width: none; }
+    nav .links::-webkit-scrollbar { display: none; }
+  }
 
   /* hero */
   header {
@@ -110,6 +116,10 @@
   .chip.active { background: var(--ember); border-color: var(--ember); color: #180d05; font-weight: 500; }
   .viewer-meta { font-family: "IBM Plex Mono", monospace; font-size: .72rem; color: var(--muted); white-space: nowrap; }
   .viewer-meta b { color: #e7b98a; font-weight: 500; }
+  @media (max-width: 640px) {
+    .viewer-bar { flex-wrap: wrap; }
+    .viewer-meta { white-space: normal; }
+  }
   .model-caption { padding: .8rem 1rem 1rem; font-size: .86rem; color: var(--muted); border-top: 1px solid var(--line); }
   .wire-toggle { margin-left: auto; }
 
@@ -186,7 +196,7 @@
 <nav>
   <div class="brand">IRON<span>STREAM</span></div>
   <div class="links">
-    <a href="https://cadbuildr.github.io/castiron/">Playground</a>
+    <a href="https://cadbuildr--castiron.cadbuildr.io/">Playground</a>
     <a href="#models">Models</a>
     <a href="#live">Live demo</a>
     <a href="#code">Code</a>
@@ -211,7 +221,7 @@
       <span class="badge">MIT</span>
     </div>
     <div class="cta">
-      <a class="btn primary" href="https://cadbuildr.github.io/castiron/">Open the playground</a>
+      <a class="btn primary" href="https://cadbuildr--castiron.cadbuildr.io/">Open the playground</a>
       <a class="btn ghost" href="https://github.com/cadbuildr/ironstream">View on GitHub</a>
     </div>
   </div>

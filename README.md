@@ -6,9 +6,32 @@ API deliberately mirrors [OpenCascade](https://github.com/Open-Cascade-SAS/OCCT)
 package boundary — a reader who knows OCCT will recognize the same shape — while
 every line of the implementation is new Rust.
 
-> **Status:** early and evolving. The kernel is a **tessellating** B-rep today
-> (see [ARCHITECTURE.md](ARCHITECTURE.md)); an exact-geometry path is in progress
-> and tracked in [OPENCASCADE_PARITY.md](OPENCASCADE_PARITY.md).
+The kernel is a tessellating B-rep today (see [ARCHITECTURE.md](ARCHITECTURE.md));
+the exact-geometry path and how far it mirrors OCCT are tracked in
+[OPENCASCADE_PARITY.md](OPENCASCADE_PARITY.md).
+
+![A queen forged by IronStream, in the viewer on the project site](docs/assets/readme-hero.png)
+
+- Site: <https://cadbuildr--ironstream.cadbuildr.io> (models computed by the
+  kernel, and a live in-browser demo)
+- Playground: <https://cadbuildr--castiron.cadbuildr.io> (write a CADbuildr
+  Foundation design, IronStream meshes it in your browser)
+- Hub: <https://hub.cadbuildr.com/projects/cadbuildr/ironstream>
+
+## Install
+
+Rust (the crate is not on crates.io yet):
+
+```toml
+[dependencies]
+ironstream = { git = "https://github.com/cadbuildr/ironstream" }
+```
+
+Python, through the [binding](https://github.com/cadbuildr/ironstream-python):
+
+```bash
+pip install cadbuildr-ironstream
+```
 
 ## Module boundary
 
@@ -46,7 +69,7 @@ geometry:
 | Repo | What it is |
 |---|---|
 | [`cadbuildr/ironstream-python`](https://github.com/cadbuildr/ironstream-python) | PyO3 bindings — the full prelude as `import ironstream`, with pyOCCT-style namespaces (`ironstream.gp`, `.prim`, `.algo`, `.io`) |
-| [`cadbuildr/castiron`](https://github.com/cadbuildr/castiron) | foundation-DAG compiler — `compile(part, format="stl")`, fully offline on IronStream |
+| [`cadbuildr/castiron`](https://github.com/cadbuildr/castiron) | compiles CADbuildr Foundation designs on IronStream: `compile(part, format="stl")`, fully offline |
 
 ```python
 import ironstream as ist
@@ -56,7 +79,7 @@ part = ist.cut(ist.make_box(ist.Pnt(0, 0, 0), 20, 20, 20),
 print(part.volume())
 ```
 
-The [project page](https://cadbuildr.github.io/ironstream/) shows models forged
+The [project site](https://cadbuildr--ironstream.cadbuildr.io) shows models forged
 by IronStream in an interactive viewer — every STL on it was computed and
 written by this kernel.
 
