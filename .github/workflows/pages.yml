@@ -1,18 +1,18 @@
-# Deploy the project page (docs/) to GitHub Pages.
-#
-# Requires Pages to be enabled for the repo with "GitHub Actions" as the source.
-# On the free plan Pages only publishes from public repositories.
-
 name: pages
+
+# Publishes docs/ plus the example models (cadbuildr/manifest.json, manifest
+# v1) built from examples/*.py by `cadbuildr artifact build` on IronStream.
+# The same tree goes to GitHub Pages and to the gh-pages branch, which the
+# CADbuildr site host publishes at https://cadbuildr--ironstream.cadbuildr.io.
 
 on:
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/pages.yml"]
+    paths: ["docs/**", "examples/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -28,9 +28,30 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+      - name: Build the example models (mesh, GLB, STEP, thumbnail)
+        run: |
+          uv venv --python 3.12 .site-venv
+          uv pip install --python .site-venv/bin/python "cadbuildr-foundation>=0.4.2,<0.5"
+          uv tool install --python 3.12 "cadbuildr-cli[mcp]==0.3.1"
+          cadbuildr mcp --install-browser
+          cp -R docs site
+          cadbuildr artifact build examples/*.py -o site/cadbuildr --python .site-venv/bin/python
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: site
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Push the site to gh-pages
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git init -q -b gh-pages
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "site: built from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages
