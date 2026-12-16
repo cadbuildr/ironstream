@@ -1,6 +1,6 @@
 # How this library's Hub page is set up (docs: project templates).
-# IronStream is a Rust crate, so the Hub picks the library template from the
-# project's kind.
+# The template is picked in pyproject.toml (settings only; IronStream is a
+# Rust crate): library.
 
 # The 3D views: Foundation doc examples meshed by IronStream. Each file in
 # examples/ builds one part and calls show(); the site builds the same files
