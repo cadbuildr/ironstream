@@ -1,0 +1,3627 @@
+{
+ "version": "2.0",
+ "rootNodeId": "756b",
+ "DAG": {
+  "446a": {
+   "type": 11,
+   "params": {
+    "value": "component_root_origin"
+   },
+   "deps": {}
+  },
+  "34f2": {
+   "type": 10,
+   "params": {
+    "value": false
+   },
+   "deps": {}
+  },
+  "ccf3": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "name": "446a",
+    "display": "34f2"
+   }
+  },
+  "2c68": {
+   "type": 11,
+   "params": {
+    "value": "chassis_plate"
+   },
+   "deps": {}
+  },
+  "7174": {
+   "type": 8,
+   "params": {
+    "value": -45.0
+   },
+   "deps": {}
+  },
+  "306f": {
+   "type": 8,
+   "params": {
+    "value": -40.0
+   },
+   "deps": {}
+  },
+  "0120": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "7174",
+    "y": "306f"
+   }
+  },
+  "7229": {
+   "type": 8,
+   "params": {
+    "value": 45.0
+   },
+   "deps": {}
+  },
+  "dfb8": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "7229",
+    "y": "306f"
+   }
+  },
+  "e34a": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "0120",
+    "p2": "dfb8"
+   }
+  },
+  "8b82": {
+   "type": 8,
+   "params": {
+    "value": 52.071067811865476
+   },
+   "deps": {}
+  },
+  "1951": {
+   "type": 8,
+   "params": {
+    "value": -37.071067811865476
+   },
+   "deps": {}
+  },
+  "0231": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "8b82",
+    "y": "1951"
+   }
+  },
+  "493e": {
+   "type": 8,
+   "params": {
+    "value": 55.0
+   },
+   "deps": {}
+  },
+  "95fe": {
+   "type": 8,
+   "params": {
+    "value": -30.0
+   },
+   "deps": {}
+  },
+  "2034": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "493e",
+    "y": "95fe"
+   }
+  },
+  "82e4": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "dfb8",
+    "p2": "0231",
+    "p3": "2034"
+   }
+  },
+  "1f4f": {
+   "type": 8,
+   "params": {
+    "value": 30.0
+   },
+   "deps": {}
+  },
+  "afdb": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "493e",
+    "y": "1f4f"
+   }
+  },
+  "581d": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "2034",
+    "p2": "afdb"
+   }
+  },
+  "cac8": {
+   "type": 8,
+   "params": {
+    "value": 37.071067811865476
+   },
+   "deps": {}
+  },
+  "f38e": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "8b82",
+    "y": "cac8"
+   }
+  },
+  "661c": {
+   "type": 8,
+   "params": {
+    "value": 40.0
+   },
+   "deps": {}
+  },
+  "8bf5": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "7229",
+    "y": "661c"
+   }
+  },
+  "cdf4": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "afdb",
+    "p2": "f38e",
+    "p3": "8bf5"
+   }
+  },
+  "b786": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "7174",
+    "y": "661c"
+   }
+  },
+  "dca1": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "8bf5",
+    "p2": "b786"
+   }
+  },
+  "00ba": {
+   "type": 8,
+   "params": {
+    "value": -52.071067811865476
+   },
+   "deps": {}
+  },
+  "bb62": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "00ba",
+    "y": "cac8"
+   }
+  },
+  "0956": {
+   "type": 8,
+   "params": {
+    "value": -55.0
+   },
+   "deps": {}
+  },
+  "f512": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "0956",
+    "y": "1f4f"
+   }
+  },
+  "a7cb": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "b786",
+    "p2": "bb62",
+    "p3": "f512"
+   }
+  },
+  "3774": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "0956",
+    "y": "95fe"
+   }
+  },
+  "c87c": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "f512",
+    "p2": "3774"
+   }
+  },
+  "5512": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "00ba",
+    "y": "1951"
+   }
+  },
+  "447a": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "3774",
+    "p2": "5512",
+    "p3": "0120"
+   }
+  },
+  "7e9a": {
+   "type": 29,
+   "params": {},
+   "deps": {
+    "primitives": [
+     "e34a",
+     "82e4",
+     "581d",
+     "cdf4",
+     "dca1",
+     "a7cb",
+     "c87c",
+     "447a"
+    ]
+   }
+  },
+  "1839": {
+   "type": 8,
+   "params": {
+    "value": 0.0
+   },
+   "deps": {}
+  },
+  "0a2b": {
+   "type": 8,
+   "params": {
+    "value": 3.0
+   },
+   "deps": {}
+  },
+  "14b0": {
+   "type": 11,
+   "params": {
+    "value": "xy_frame"
+   },
+   "deps": {}
+  },
+  "c32c": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "14b0",
+    "display": "34f2"
+   }
+  },
+  "3a06": {
+   "type": 11,
+   "params": {
+    "value": "xy"
+   },
+   "deps": {}
+  },
+  "c895": {
+   "type": 5,
+   "params": {},
+   "deps": {
+    "frame": "c32c",
+    "name": "3a06",
+    "display": "34f2"
+   }
+  },
+  "a487": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "1839"
+   }
+  },
+  "5ade": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "a487",
+     "0120",
+     "dfb8",
+     "2034",
+     "afdb",
+     "8bf5",
+     "b786",
+     "f512",
+     "3774",
+     "0231",
+     "f38e",
+     "bb62",
+     "5512",
+     "e34a",
+     "82e4",
+     "581d",
+     "cdf4",
+     "dca1",
+     "a7cb",
+     "c87c",
+     "447a",
+     "7e9a"
+    ],
+    "origin": "a487"
+   }
+  },
+  "f121": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "7e9a"
+    ],
+    "start": "1839",
+    "end": "0a2b",
+    "cut": "34f2",
+    "sketch": "5ade",
+    "taper": "1839"
+   }
+  },
+  "1e80": {
+   "type": 8,
+   "params": {
+    "value": -50.0
+   },
+   "deps": {}
+  },
+  "ea9a": {
+   "type": 8,
+   "params": {
+    "value": -35.0
+   },
+   "deps": {}
+  },
+  "6cd4": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "ea9a"
+   }
+  },
+  "822f": {
+   "type": 8,
+   "params": {
+    "value": 1.6
+   },
+   "deps": {}
+  },
+  "21cf": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "6cd4",
+    "radius": "822f"
+   }
+  },
+  "be03": {
+   "type": 8,
+   "params": {
+    "value": -25.0
+   },
+   "deps": {}
+  },
+  "c37d": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "be03"
+   }
+  },
+  "6ef2": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "c37d",
+    "radius": "822f"
+   }
+  },
+  "7ea7": {
+   "type": 8,
+   "params": {
+    "value": -15.0
+   },
+   "deps": {}
+  },
+  "22d0": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "7ea7"
+   }
+  },
+  "f971": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "22d0",
+    "radius": "822f"
+   }
+  },
+  "4f04": {
+   "type": 8,
+   "params": {
+    "value": -5.0
+   },
+   "deps": {}
+  },
+  "4502": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "4f04"
+   }
+  },
+  "6b22": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "4502",
+    "radius": "822f"
+   }
+  },
+  "ba38": {
+   "type": 8,
+   "params": {
+    "value": 5.0
+   },
+   "deps": {}
+  },
+  "645c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "ba38"
+   }
+  },
+  "9823": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "645c",
+    "radius": "822f"
+   }
+  },
+  "069f": {
+   "type": 8,
+   "params": {
+    "value": 15.0
+   },
+   "deps": {}
+  },
+  "c3e0": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "069f"
+   }
+  },
+  "85ff": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "c3e0",
+    "radius": "822f"
+   }
+  },
+  "fd35": {
+   "type": 8,
+   "params": {
+    "value": 25.0
+   },
+   "deps": {}
+  },
+  "bd9c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "fd35"
+   }
+  },
+  "e9b3": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "bd9c",
+    "radius": "822f"
+   }
+  },
+  "5959": {
+   "type": 8,
+   "params": {
+    "value": 35.0
+   },
+   "deps": {}
+  },
+  "5818": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1e80",
+    "y": "5959"
+   }
+  },
+  "e000": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "5818",
+    "radius": "822f"
+   }
+  },
+  "222c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "ea9a"
+   }
+  },
+  "62fe": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "222c",
+    "radius": "822f"
+   }
+  },
+  "8329": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "be03"
+   }
+  },
+  "2f5f": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "8329",
+    "radius": "822f"
+   }
+  },
+  "e056": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "7ea7"
+   }
+  },
+  "1a0a": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "e056",
+    "radius": "822f"
+   }
+  },
+  "a3c6": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "4f04"
+   }
+  },
+  "6de2": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "a3c6",
+    "radius": "822f"
+   }
+  },
+  "6ee3": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "ba38"
+   }
+  },
+  "3e18": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "6ee3",
+    "radius": "822f"
+   }
+  },
+  "9c69": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "069f"
+   }
+  },
+  "07a76": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9c69",
+    "radius": "822f"
+   }
+  },
+  "9da37": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "fd35"
+   }
+  },
+  "f6ed": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9da37",
+    "radius": "822f"
+   }
+  },
+  "b780": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "306f",
+    "y": "5959"
+   }
+  },
+  "4cb6": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "b780",
+    "radius": "822f"
+   }
+  },
+  "0342": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "ea9a"
+   }
+  },
+  "c44d": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "0342",
+    "radius": "822f"
+   }
+  },
+  "8d76": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "be03"
+   }
+  },
+  "601d": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "8d76",
+    "radius": "822f"
+   }
+  },
+  "c12d": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "7ea7"
+   }
+  },
+  "b9e4": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "c12d",
+    "radius": "822f"
+   }
+  },
+  "d112": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "4f04"
+   }
+  },
+  "b289": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "d112",
+    "radius": "822f"
+   }
+  },
+  "3d09": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "ba38"
+   }
+  },
+  "5439": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "3d09",
+    "radius": "822f"
+   }
+  },
+  "16fa": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "069f"
+   }
+  },
+  "b815": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "16fa",
+    "radius": "822f"
+   }
+  },
+  "a1f9": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "fd35"
+   }
+  },
+  "c280": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "a1f9",
+    "radius": "822f"
+   }
+  },
+  "f037": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "5959"
+   }
+  },
+  "168d": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "f037",
+    "radius": "822f"
+   }
+  },
+  "2912": {
+   "type": 8,
+   "params": {
+    "value": -20.0
+   },
+   "deps": {}
+  },
+  "e1af": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "ea9a"
+   }
+  },
+  "b55c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "e1af",
+    "radius": "822f"
+   }
+  },
+  "c3a6": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "be03"
+   }
+  },
+  "7cfb": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "c3a6",
+    "radius": "822f"
+   }
+  },
+  "9022a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "7ea7"
+   }
+  },
+  "73d9": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9022a",
+    "radius": "822f"
+   }
+  },
+  "207f": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "4f04"
+   }
+  },
+  "e67e": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "207f",
+    "radius": "822f"
+   }
+  },
+  "2244": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "ba38"
+   }
+  },
+  "6883": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2244",
+    "radius": "822f"
+   }
+  },
+  "1351": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "069f"
+   }
+  },
+  "748c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "1351",
+    "radius": "822f"
+   }
+  },
+  "4c43": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "fd35"
+   }
+  },
+  "6c38": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "4c43",
+    "radius": "822f"
+   }
+  },
+  "5560": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2912",
+    "y": "5959"
+   }
+  },
+  "6793": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "5560",
+    "radius": "822f"
+   }
+  },
+  "2e54": {
+   "type": 8,
+   "params": {
+    "value": -10.0
+   },
+   "deps": {}
+  },
+  "9ad4": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "ea9a"
+   }
+  },
+  "4391": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9ad4",
+    "radius": "822f"
+   }
+  },
+  "8540": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "be03"
+   }
+  },
+  "195c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "8540",
+    "radius": "822f"
+   }
+  },
+  "599b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "4f04"
+   }
+  },
+  "713d": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "599b",
+    "radius": "822f"
+   }
+  },
+  "b3b1": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "ba38"
+   }
+  },
+  "b8af": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "b3b1",
+    "radius": "822f"
+   }
+  },
+  "6761": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "fd35"
+   }
+  },
+  "bb79": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "6761",
+    "radius": "822f"
+   }
+  },
+  "bc56": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2e54",
+    "y": "5959"
+   }
+  },
+  "739c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "bc56",
+    "radius": "822f"
+   }
+  },
+  "8077": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "ea9a"
+   }
+  },
+  "75f4": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "8077",
+    "radius": "822f"
+   }
+  },
+  "f5aa": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "be03"
+   }
+  },
+  "74d6": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "f5aa",
+    "radius": "822f"
+   }
+  },
+  "3d08": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "4f04"
+   }
+  },
+  "0d28": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "3d08",
+    "radius": "822f"
+   }
+  },
+  "a4d2": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "ba38"
+   }
+  },
+  "a08c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "a4d2",
+    "radius": "822f"
+   }
+  },
+  "d581": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "fd35"
+   }
+  },
+  "4a84": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "d581",
+    "radius": "822f"
+   }
+  },
+  "bcbd": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "5959"
+   }
+  },
+  "0498": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "bcbd",
+    "radius": "822f"
+   }
+  },
+  "9e82": {
+   "type": 8,
+   "params": {
+    "value": 10.0
+   },
+   "deps": {}
+  },
+  "2814": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "ea9a"
+   }
+  },
+  "4f06": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2814",
+    "radius": "822f"
+   }
+  },
+  "1b0e": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "be03"
+   }
+  },
+  "4670": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "1b0e",
+    "radius": "822f"
+   }
+  },
+  "3394": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "4f04"
+   }
+  },
+  "35ff": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "3394",
+    "radius": "822f"
+   }
+  },
+  "b32b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "ba38"
+   }
+  },
+  "1133": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "b32b",
+    "radius": "822f"
+   }
+  },
+  "603b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "fd35"
+   }
+  },
+  "d9fe": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "603b",
+    "radius": "822f"
+   }
+  },
+  "7d86": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e82",
+    "y": "5959"
+   }
+  },
+  "3c35": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "7d86",
+    "radius": "822f"
+   }
+  },
+  "70b4": {
+   "type": 8,
+   "params": {
+    "value": 20.0
+   },
+   "deps": {}
+  },
+  "2e82": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "ea9a"
+   }
+  },
+  "bb9c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2e82",
+    "radius": "822f"
+   }
+  },
+  "2295": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "be03"
+   }
+  },
+  "fc90": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2295",
+    "radius": "822f"
+   }
+  },
+  "7a31": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "7ea7"
+   }
+  },
+  "f261": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "7a31",
+    "radius": "822f"
+   }
+  },
+  "a228": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "4f04"
+   }
+  },
+  "c94a": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "a228",
+    "radius": "822f"
+   }
+  },
+  "860a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "ba38"
+   }
+  },
+  "fdb2": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "860a",
+    "radius": "822f"
+   }
+  },
+  "2958": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "069f"
+   }
+  },
+  "0a7d": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2958",
+    "radius": "822f"
+   }
+  },
+  "546c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "fd35"
+   }
+  },
+  "3e0c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "546c",
+    "radius": "822f"
+   }
+  },
+  "f9ce": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "5959"
+   }
+  },
+  "b212": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "f9ce",
+    "radius": "822f"
+   }
+  },
+  "681c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "ea9a"
+   }
+  },
+  "2dac": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "681c",
+    "radius": "822f"
+   }
+  },
+  "f606": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "be03"
+   }
+  },
+  "39d0": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "f606",
+    "radius": "822f"
+   }
+  },
+  "3d0a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "7ea7"
+   }
+  },
+  "8104": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "3d0a",
+    "radius": "822f"
+   }
+  },
+  "2de0": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "4f04"
+   }
+  },
+  "073f": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2de0",
+    "radius": "822f"
+   }
+  },
+  "ff1b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "ba38"
+   }
+  },
+  "a5fa": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "ff1b",
+    "radius": "822f"
+   }
+  },
+  "0c02": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "069f"
+   }
+  },
+  "688a": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "0c02",
+    "radius": "822f"
+   }
+  },
+  "0f2c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "fd35"
+   }
+  },
+  "90222": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "0f2c",
+    "radius": "822f"
+   }
+  },
+  "66bf": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "5959"
+   }
+  },
+  "1575": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "66bf",
+    "radius": "822f"
+   }
+  },
+  "f351": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "ea9a"
+   }
+  },
+  "6763": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "f351",
+    "radius": "822f"
+   }
+  },
+  "7b03": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "be03"
+   }
+  },
+  "c715": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "7b03",
+    "radius": "822f"
+   }
+  },
+  "d661": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "7ea7"
+   }
+  },
+  "e23c": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "d661",
+    "radius": "822f"
+   }
+  },
+  "6dac": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "4f04"
+   }
+  },
+  "cfbc": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "6dac",
+    "radius": "822f"
+   }
+  },
+  "5b25": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "ba38"
+   }
+  },
+  "e37f": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "5b25",
+    "radius": "822f"
+   }
+  },
+  "4b93": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "069f"
+   }
+  },
+  "401f": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "4b93",
+    "radius": "822f"
+   }
+  },
+  "9326": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "fd35"
+   }
+  },
+  "ef40": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9326",
+    "radius": "822f"
+   }
+  },
+  "9d67": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "661c",
+    "y": "5959"
+   }
+  },
+  "d6b5": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9d67",
+    "radius": "822f"
+   }
+  },
+  "bfde": {
+   "type": 8,
+   "params": {
+    "value": 50.0
+   },
+   "deps": {}
+  },
+  "7b53": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "ea9a"
+   }
+  },
+  "147b": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "7b53",
+    "radius": "822f"
+   }
+  },
+  "50f7": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "be03"
+   }
+  },
+  "9007": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "50f7",
+    "radius": "822f"
+   }
+  },
+  "e7ff": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "7ea7"
+   }
+  },
+  "1b08": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "e7ff",
+    "radius": "822f"
+   }
+  },
+  "2498": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "4f04"
+   }
+  },
+  "5436": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "2498",
+    "radius": "822f"
+   }
+  },
+  "1572": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "ba38"
+   }
+  },
+  "ddf4": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "1572",
+    "radius": "822f"
+   }
+  },
+  "9732": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "069f"
+   }
+  },
+  "6461": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "9732",
+    "radius": "822f"
+   }
+  },
+  "68e5": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "fd35"
+   }
+  },
+  "d8ad": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "68e5",
+    "radius": "822f"
+   }
+  },
+  "7678": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "bfde",
+    "y": "5959"
+   }
+  },
+  "3f30": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "7678",
+    "radius": "822f"
+   }
+  },
+  "cc59": {
+   "type": 8,
+   "params": {
+    "value": -0.01
+   },
+   "deps": {}
+  },
+  "9aa3": {
+   "type": 8,
+   "params": {
+    "value": 3.01
+   },
+   "deps": {}
+  },
+  "84fe": {
+   "type": 10,
+   "params": {
+    "value": true
+   },
+   "deps": {}
+  },
+  "5fdd": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "6cd4",
+     "21cf",
+     "c37d",
+     "6ef2",
+     "22d0",
+     "f971",
+     "4502",
+     "6b22",
+     "645c",
+     "9823",
+     "c3e0",
+     "85ff",
+     "bd9c",
+     "e9b3",
+     "5818",
+     "e000",
+     "222c",
+     "62fe",
+     "8329",
+     "2f5f",
+     "e056",
+     "1a0a",
+     "a3c6",
+     "6de2",
+     "6ee3",
+     "3e18",
+     "9c69",
+     "07a76",
+     "9da37",
+     "f6ed",
+     "b780",
+     "4cb6",
+     "0342",
+     "c44d",
+     "8d76",
+     "601d",
+     "c12d",
+     "b9e4",
+     "d112",
+     "b289",
+     "3d09",
+     "5439",
+     "16fa",
+     "b815",
+     "a1f9",
+     "c280",
+     "f037",
+     "168d",
+     "e1af",
+     "b55c",
+     "c3a6",
+     "7cfb",
+     "9022a",
+     "73d9",
+     "207f",
+     "e67e",
+     "2244",
+     "6883",
+     "1351",
+     "748c",
+     "4c43",
+     "6c38",
+     "5560",
+     "6793",
+     "9ad4",
+     "4391",
+     "8540",
+     "195c",
+     "599b",
+     "713d",
+     "b3b1",
+     "b8af",
+     "6761",
+     "bb79",
+     "bc56",
+     "739c",
+     "8077",
+     "75f4",
+     "f5aa",
+     "74d6",
+     "3d08",
+     "0d28",
+     "a4d2",
+     "a08c",
+     "d581",
+     "4a84",
+     "bcbd",
+     "0498",
+     "2814",
+     "4f06",
+     "1b0e",
+     "4670",
+     "3394",
+     "35ff",
+     "b32b",
+     "1133",
+     "603b",
+     "d9fe",
+     "7d86",
+     "3c35",
+     "2e82",
+     "bb9c",
+     "2295",
+     "fc90",
+     "7a31",
+     "f261",
+     "a228",
+     "c94a",
+     "860a",
+     "fdb2",
+     "2958",
+     "0a7d",
+     "546c",
+     "3e0c",
+     "f9ce",
+     "b212",
+     "681c",
+     "2dac",
+     "f606",
+     "39d0",
+     "3d0a",
+     "8104",
+     "2de0",
+     "073f",
+     "ff1b",
+     "a5fa",
+     "0c02",
+     "688a",
+     "0f2c",
+     "90222",
+     "66bf",
+     "1575",
+     "f351",
+     "6763",
+     "7b03",
+     "c715",
+     "d661",
+     "e23c",
+     "6dac",
+     "cfbc",
+     "5b25",
+     "e37f",
+     "4b93",
+     "401f",
+     "9326",
+     "ef40",
+     "9d67",
+     "d6b5",
+     "7b53",
+     "147b",
+     "50f7",
+     "9007",
+     "e7ff",
+     "1b08",
+     "2498",
+     "5436",
+     "1572",
+     "ddf4",
+     "9732",
+     "6461",
+     "68e5",
+     "d8ad",
+     "7678",
+     "3f30"
+    ],
+    "origin": "a487"
+   }
+  },
+  "cc38": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "21cf",
+     "6ef2",
+     "f971",
+     "6b22",
+     "9823",
+     "85ff",
+     "e9b3",
+     "e000",
+     "62fe",
+     "2f5f",
+     "1a0a",
+     "6de2",
+     "3e18",
+     "07a76",
+     "f6ed",
+     "4cb6",
+     "c44d",
+     "601d",
+     "b9e4",
+     "b289",
+     "5439",
+     "b815",
+     "c280",
+     "168d",
+     "b55c",
+     "7cfb",
+     "73d9",
+     "e67e",
+     "6883",
+     "748c",
+     "6c38",
+     "6793",
+     "4391",
+     "195c",
+     "713d",
+     "b8af",
+     "bb79",
+     "739c",
+     "75f4",
+     "74d6",
+     "0d28",
+     "a08c",
+     "4a84",
+     "0498",
+     "4f06",
+     "4670",
+     "35ff",
+     "1133",
+     "d9fe",
+     "3c35",
+     "bb9c",
+     "fc90",
+     "f261",
+     "c94a",
+     "fdb2",
+     "0a7d",
+     "3e0c",
+     "b212",
+     "2dac",
+     "39d0",
+     "8104",
+     "073f",
+     "a5fa",
+     "688a",
+     "90222",
+     "1575",
+     "6763",
+     "c715",
+     "e23c",
+     "cfbc",
+     "e37f",
+     "401f",
+     "ef40",
+     "d6b5",
+     "147b",
+     "9007",
+     "1b08",
+     "5436",
+     "ddf4",
+     "6461",
+     "d8ad",
+     "3f30"
+    ],
+    "start": "cc59",
+    "end": "9aa3",
+    "cut": "84fe",
+    "sketch": "5fdd",
+    "taper": "1839"
+   }
+  },
+  "ef30": {
+   "type": 8,
+   "params": {
+    "value": 13.2
+   },
+   "deps": {}
+  },
+  "8cf6": {
+   "type": 8,
+   "params": {
+    "value": -17.4
+   },
+   "deps": {}
+  },
+  "fce8": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "ef30",
+    "y": "8cf6"
+   }
+  },
+  "81fe": {
+   "type": 8,
+   "params": {
+    "value": 14.127050983124843
+   },
+   "deps": {}
+  },
+  "bd25": {
+   "type": 8,
+   "params": {
+    "value": -17.25316954888546
+   },
+   "deps": {}
+  },
+  "635d": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "81fe",
+    "y": "bd25"
+   }
+  },
+  "6612": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "fce8",
+    "p2": "635d"
+   }
+  },
+  "41af": {
+   "type": 8,
+   "params": {
+    "value": 14.96335575687742
+   },
+   "deps": {}
+  },
+  "c9f6": {
+   "type": 8,
+   "params": {
+    "value": -16.827050983124842
+   },
+   "deps": {}
+  },
+  "8499": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "41af",
+    "y": "c9f6"
+   }
+  },
+  "d63b": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "635d",
+    "p2": "8499"
+   }
+  },
+  "4d18": {
+   "type": 8,
+   "params": {
+    "value": 15.627050983124843
+   },
+   "deps": {}
+  },
+  "da08": {
+   "type": 8,
+   "params": {
+    "value": -16.16335575687742
+   },
+   "deps": {}
+  },
+  "13bd": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "4d18",
+    "y": "da08"
+   }
+  },
+  "eeed": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "8499",
+    "p2": "13bd"
+   }
+  },
+  "d3a8": {
+   "type": 8,
+   "params": {
+    "value": 16.05316954888546
+   },
+   "deps": {}
+  },
+  "ba95": {
+   "type": 8,
+   "params": {
+    "value": -15.32705098312484
+   },
+   "deps": {}
+  },
+  "0d5a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "d3a8",
+    "y": "ba95"
+   }
+  },
+  "2f18": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "13bd",
+    "p2": "0d5a"
+   }
+  },
+  "934f": {
+   "type": 8,
+   "params": {
+    "value": 16.2
+   },
+   "deps": {}
+  },
+  "0f19": {
+   "type": 8,
+   "params": {
+    "value": -14.399999999999999
+   },
+   "deps": {}
+  },
+  "1ce1": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "934f",
+    "y": "0f19"
+   }
+  },
+  "5235": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "0d5a",
+    "p2": "1ce1"
+   }
+  },
+  "4c94": {
+   "type": 8,
+   "params": {
+    "value": -13.472949016875157
+   },
+   "deps": {}
+  },
+  "84eb": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "d3a8",
+    "y": "4c94"
+   }
+  },
+  "a7fe": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "1ce1",
+    "p2": "84eb"
+   }
+  },
+  "243b": {
+   "type": 8,
+   "params": {
+    "value": -12.636644243122579
+   },
+   "deps": {}
+  },
+  "5c16": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "4d18",
+    "y": "243b"
+   }
+  },
+  "57e5": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "84eb",
+    "p2": "5c16"
+   }
+  },
+  "e3ab": {
+   "type": 8,
+   "params": {
+    "value": -11.972949016875155
+   },
+   "deps": {}
+  },
+  "e72b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "41af",
+    "y": "e3ab"
+   }
+  },
+  "825f": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "5c16",
+    "p2": "e72b"
+   }
+  },
+  "8da9": {
+   "type": 8,
+   "params": {
+    "value": -11.546830451114538
+   },
+   "deps": {}
+  },
+  "4980": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "81fe",
+    "y": "8da9"
+   }
+  },
+  "6d52": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "e72b",
+    "p2": "4980"
+   }
+  },
+  "e5eb": {
+   "type": 8,
+   "params": {
+    "value": -11.399999999999999
+   },
+   "deps": {}
+  },
+  "460c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "ef30",
+    "y": "e5eb"
+   }
+  },
+  "8290": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "4980",
+    "p2": "460c"
+   }
+  },
+  "b04e": {
+   "type": 8,
+   "params": {
+    "value": -13.2
+   },
+   "deps": {}
+  },
+  "73ca": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "b04e",
+    "y": "e5eb"
+   }
+  },
+  "f138": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "460c",
+    "p2": "73ca"
+   }
+  },
+  "e569": {
+   "type": 8,
+   "params": {
+    "value": -14.12705098312484
+   },
+   "deps": {}
+  },
+  "1937": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "e569",
+    "y": "8da9"
+   }
+  },
+  "58f7": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "73ca",
+    "p2": "1937"
+   }
+  },
+  "eb58": {
+   "type": 8,
+   "params": {
+    "value": -14.96335575687742
+   },
+   "deps": {}
+  },
+  "1968": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "eb58",
+    "y": "e3ab"
+   }
+  },
+  "224d": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "1937",
+    "p2": "1968"
+   }
+  },
+  "e565": {
+   "type": 8,
+   "params": {
+    "value": -15.62705098312484
+   },
+   "deps": {}
+  },
+  "5e4d": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "e565",
+    "y": "243b"
+   }
+  },
+  "c65f": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "1968",
+    "p2": "5e4d"
+   }
+  },
+  "21b5": {
+   "type": 8,
+   "params": {
+    "value": -16.05316954888546
+   },
+   "deps": {}
+  },
+  "0266": {
+   "type": 8,
+   "params": {
+    "value": -13.472949016875155
+   },
+   "deps": {}
+  },
+  "234c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "21b5",
+    "y": "0266"
+   }
+  },
+  "07a7d": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "5e4d",
+    "p2": "234c"
+   }
+  },
+  "9e9a": {
+   "type": 8,
+   "params": {
+    "value": -16.2
+   },
+   "deps": {}
+  },
+  "8227": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e9a",
+    "y": "0f19"
+   }
+  },
+  "2c42": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "234c",
+    "p2": "8227"
+   }
+  },
+  "0911": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "21b5",
+    "y": "ba95"
+   }
+  },
+  "0673": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "8227",
+    "p2": "0911"
+   }
+  },
+  "6769": {
+   "type": 8,
+   "params": {
+    "value": -15.627050983124843
+   },
+   "deps": {}
+  },
+  "3a99": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "6769",
+    "y": "da08"
+   }
+  },
+  "eaf2": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "0911",
+    "p2": "3a99"
+   }
+  },
+  "41e2": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "eb58",
+    "y": "c9f6"
+   }
+  },
+  "eddb": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "3a99",
+    "p2": "41e2"
+   }
+  },
+  "3c44": {
+   "type": 8,
+   "params": {
+    "value": -14.127050983124843
+   },
+   "deps": {}
+  },
+  "ed47": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "3c44",
+    "y": "bd25"
+   }
+  },
+  "9a2a": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "41e2",
+    "p2": "ed47"
+   }
+  },
+  "be86": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "b04e",
+    "y": "8cf6"
+   }
+  },
+  "8714": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "ed47",
+    "p2": "be86"
+   }
+  },
+  "6a43": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "be86",
+    "p2": "fce8"
+   }
+  },
+  "af64": {
+   "type": 18,
+   "params": {},
+   "deps": {
+    "lines": [
+     "6612",
+     "d63b",
+     "eeed",
+     "2f18",
+     "5235",
+     "a7fe",
+     "57e5",
+     "825f",
+     "6d52",
+     "8290",
+     "f138",
+     "58f7",
+     "224d",
+     "c65f",
+     "07a7d",
+     "2c42",
+     "0673",
+     "eaf2",
+     "eddb",
+     "9a2a",
+     "8714",
+     "6a43"
+    ]
+   }
+  },
+  "4b49": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "fce8",
+     "635d",
+     "8499",
+     "13bd",
+     "0d5a",
+     "1ce1",
+     "84eb",
+     "5c16",
+     "e72b",
+     "4980",
+     "460c",
+     "73ca",
+     "1937",
+     "1968",
+     "5e4d",
+     "234c",
+     "8227",
+     "0911",
+     "3a99",
+     "41e2",
+     "ed47",
+     "be86",
+     "6612",
+     "d63b",
+     "eeed",
+     "2f18",
+     "5235",
+     "a7fe",
+     "57e5",
+     "825f",
+     "6d52",
+     "8290",
+     "f138",
+     "58f7",
+     "224d",
+     "c65f",
+     "07a7d",
+     "2c42",
+     "0673",
+     "eaf2",
+     "eddb",
+     "9a2a",
+     "8714",
+     "6a43",
+     "af64"
+    ],
+    "origin": "a487"
+   }
+  },
+  "8435": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "af64"
+    ],
+    "start": "cc59",
+    "end": "9aa3",
+    "cut": "84fe",
+    "sketch": "4b49",
+    "taper": "1839"
+   }
+  },
+  "7342": {
+   "type": 8,
+   "params": {
+    "value": 11.399999999999999
+   },
+   "deps": {}
+  },
+  "298c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "ef30",
+    "y": "7342"
+   }
+  },
+  "a010": {
+   "type": 8,
+   "params": {
+    "value": 11.546830451114538
+   },
+   "deps": {}
+  },
+  "9f3a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "81fe",
+    "y": "a010"
+   }
+  },
+  "bb60": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "298c",
+    "p2": "9f3a"
+   }
+  },
+  "83a4": {
+   "type": 8,
+   "params": {
+    "value": 11.972949016875155
+   },
+   "deps": {}
+  },
+  "d5a8": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "41af",
+    "y": "83a4"
+   }
+  },
+  "e761": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "9f3a",
+    "p2": "d5a8"
+   }
+  },
+  "6a6c": {
+   "type": 8,
+   "params": {
+    "value": 12.636644243122579
+   },
+   "deps": {}
+  },
+  "fa28": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "4d18",
+    "y": "6a6c"
+   }
+  },
+  "3667": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "d5a8",
+    "p2": "fa28"
+   }
+  },
+  "8205": {
+   "type": 8,
+   "params": {
+    "value": 13.472949016875157
+   },
+   "deps": {}
+  },
+  "c038": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "d3a8",
+    "y": "8205"
+   }
+  },
+  "2199": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "fa28",
+    "p2": "c038"
+   }
+  },
+  "2c26": {
+   "type": 8,
+   "params": {
+    "value": 14.399999999999999
+   },
+   "deps": {}
+  },
+  "1941": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "934f",
+    "y": "2c26"
+   }
+  },
+  "a288": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "c038",
+    "p2": "1941"
+   }
+  },
+  "3bbc": {
+   "type": 8,
+   "params": {
+    "value": 15.32705098312484
+   },
+   "deps": {}
+  },
+  "311c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "d3a8",
+    "y": "3bbc"
+   }
+  },
+  "ba6d": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "1941",
+    "p2": "311c"
+   }
+  },
+  "4e58": {
+   "type": 8,
+   "params": {
+    "value": 16.16335575687742
+   },
+   "deps": {}
+  },
+  "7652": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "4d18",
+    "y": "4e58"
+   }
+  },
+  "66f2": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "311c",
+    "p2": "7652"
+   }
+  },
+  "64ee": {
+   "type": 8,
+   "params": {
+    "value": 16.827050983124842
+   },
+   "deps": {}
+  },
+  "b217": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "41af",
+    "y": "64ee"
+   }
+  },
+  "8220": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "7652",
+    "p2": "b217"
+   }
+  },
+  "ee0b": {
+   "type": 8,
+   "params": {
+    "value": 17.25316954888546
+   },
+   "deps": {}
+  },
+  "cbaa": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "81fe",
+    "y": "ee0b"
+   }
+  },
+  "5e17": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "b217",
+    "p2": "cbaa"
+   }
+  },
+  "1d79": {
+   "type": 8,
+   "params": {
+    "value": 17.4
+   },
+   "deps": {}
+  },
+  "a4e1": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "ef30",
+    "y": "1d79"
+   }
+  },
+  "45a8": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "cbaa",
+    "p2": "a4e1"
+   }
+  },
+  "eb90": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "b04e",
+    "y": "1d79"
+   }
+  },
+  "02dd": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "a4e1",
+    "p2": "eb90"
+   }
+  },
+  "40a5": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "e569",
+    "y": "ee0b"
+   }
+  },
+  "5714": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "eb90",
+    "p2": "40a5"
+   }
+  },
+  "ae39": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "eb58",
+    "y": "64ee"
+   }
+  },
+  "05cd": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "40a5",
+    "p2": "ae39"
+   }
+  },
+  "9adc": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "e565",
+    "y": "4e58"
+   }
+  },
+  "d527": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "ae39",
+    "p2": "9adc"
+   }
+  },
+  "a4e5": {
+   "type": 8,
+   "params": {
+    "value": 15.327050983124842
+   },
+   "deps": {}
+  },
+  "15d8": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "21b5",
+    "y": "a4e5"
+   }
+  },
+  "ad30": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "9adc",
+    "p2": "15d8"
+   }
+  },
+  "fbad": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "9e9a",
+    "y": "2c26"
+   }
+  },
+  "9024": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "15d8",
+    "p2": "fbad"
+   }
+  },
+  "2226": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "21b5",
+    "y": "8205"
+   }
+  },
+  "9a79": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "fbad",
+    "p2": "2226"
+   }
+  },
+  "a2f3": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "6769",
+    "y": "6a6c"
+   }
+  },
+  "039f": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "2226",
+    "p2": "a2f3"
+   }
+  },
+  "1067": {
+   "type": 8,
+   "params": {
+    "value": 11.972949016875157
+   },
+   "deps": {}
+  },
+  "1d6e": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "eb58",
+    "y": "1067"
+   }
+  },
+  "1576": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "a2f3",
+    "p2": "1d6e"
+   }
+  },
+  "3f4a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "3c44",
+    "y": "a010"
+   }
+  },
+  "c0e7": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "1d6e",
+    "p2": "3f4a"
+   }
+  },
+  "5417": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "b04e",
+    "y": "7342"
+   }
+  },
+  "b391": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "3f4a",
+    "p2": "5417"
+   }
+  },
+  "61cd": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "5417",
+    "p2": "298c"
+   }
+  },
+  "e9ad": {
+   "type": 18,
+   "params": {},
+   "deps": {
+    "lines": [
+     "bb60",
+     "e761",
+     "3667",
+     "2199",
+     "a288",
+     "ba6d",
+     "66f2",
+     "8220",
+     "5e17",
+     "45a8",
+     "02dd",
+     "5714",
+     "05cd",
+     "d527",
+     "ad30",
+     "9024",
+     "9a79",
+     "039f",
+     "1576",
+     "c0e7",
+     "b391",
+     "61cd"
+    ]
+   }
+  },
+  "9da3c": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "298c",
+     "9f3a",
+     "d5a8",
+     "fa28",
+     "c038",
+     "1941",
+     "311c",
+     "7652",
+     "b217",
+     "cbaa",
+     "a4e1",
+     "eb90",
+     "40a5",
+     "ae39",
+     "9adc",
+     "15d8",
+     "fbad",
+     "2226",
+     "a2f3",
+     "1d6e",
+     "3f4a",
+     "5417",
+     "bb60",
+     "e761",
+     "3667",
+     "2199",
+     "a288",
+     "ba6d",
+     "66f2",
+     "8220",
+     "5e17",
+     "45a8",
+     "02dd",
+     "5714",
+     "05cd",
+     "d527",
+     "ad30",
+     "9024",
+     "9a79",
+     "039f",
+     "1576",
+     "c0e7",
+     "b391",
+     "61cd",
+     "e9ad"
+    ],
+    "origin": "a487"
+   }
+  },
+  "fa84": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "e9ad"
+    ],
+    "start": "cc59",
+    "end": "9aa3",
+    "cut": "84fe",
+    "sketch": "9da3c",
+    "taper": "1839"
+   }
+  },
+  "d64a": {
+   "type": 11,
+   "params": {
+    "value": "anchor_top_frame"
+   },
+   "deps": {}
+  },
+  "07f4": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     3.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "d64a",
+    "display": "34f2"
+   }
+  },
+  "26c8": {
+   "type": 11,
+   "params": {
+    "value": "top"
+   },
+   "deps": {}
+  },
+  "dc6d": {
+   "type": 54,
+   "params": {},
+   "deps": {
+    "frame": "07f4",
+    "name": "26c8",
+    "display": "34f2"
+   }
+  },
+  "895b": {
+   "type": 11,
+   "params": {
+    "value": "anchor_bottom_frame"
+   },
+   "deps": {}
+  },
+  "6397": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "895b",
+    "display": "34f2"
+   }
+  },
+  "8415": {
+   "type": 11,
+   "params": {
+    "value": "bottom"
+   },
+   "deps": {}
+  },
+  "ea50": {
+   "type": 54,
+   "params": {},
+   "deps": {
+    "frame": "6397",
+    "name": "8415",
+    "display": "34f2"
+   }
+  },
+  "8634": {
+   "type": 11,
+   "params": {
+    "value": "PlaneFace"
+   },
+   "deps": {}
+  },
+  "7528": {
+   "type": 11,
+   "params": {
+    "value": "{\"name\": \"top\"}"
+   },
+   "deps": {}
+  },
+  "158f": {
+   "type": 11,
+   "params": {
+    "value": "neutral"
+   },
+   "deps": {}
+  },
+  "5f20": {
+   "type": 87,
+   "params": {},
+   "deps": {
+    "anchor": "dc6d",
+    "type": "8634",
+    "params": "7528",
+    "role": "158f"
+   }
+  },
+  "c4bc": {
+   "type": 11,
+   "params": {
+    "value": "{\"name\": \"bottom\"}"
+   },
+   "deps": {}
+  },
+  "5708": {
+   "type": 87,
+   "params": {},
+   "deps": {
+    "anchor": "ea50",
+    "type": "8634",
+    "params": "c4bc",
+    "role": "158f"
+   }
+  },
+  "6999": {
+   "type": 20,
+   "params": {
+    "name": "Material_1",
+    "painted_node_ids": [],
+    "options": {
+     "diffuse_color": [
+      0.8509803921568627,
+      0.9019607843137255,
+      0.9490196078431372
+     ]
+    }
+   },
+   "deps": {}
+  },
+  "55ca": {
+   "type": 11,
+   "params": {
+    "value": "robotics:ChassisPlate"
+   },
+   "deps": {}
+  },
+  "5f9a": {
+   "type": 11,
+   "params": {
+    "value": "cadbuildr.robotics.chassis"
+   },
+   "deps": {}
+  },
+  "c138": {
+   "type": 11,
+   "params": {
+    "value": "ChassisPlate"
+   },
+   "deps": {}
+  },
+  "7052": {
+   "type": 11,
+   "params": {
+    "value": "{\"length\": 110, \"width\": 80, \"thickness\": 3, \"pitch\": 10, \"hole_d\": 3.2, \"shape\": \"rect\", \"wire_slots\": true}"
+   },
+   "deps": {}
+  },
+  "ac17": {
+   "type": 11,
+   "params": {
+    "value": "git git@github.com:cadbuildr/monorepo.git@aca7926e6905271273087b09eb367f31ac559c2f dirty"
+   },
+   "deps": {}
+  },
+  "b903": {
+   "type": 86,
+   "params": {},
+   "deps": {
+    "item": "55ca",
+    "module": "5f9a",
+    "cls": "c138",
+    "inputs": "7052",
+    "source": "ac17"
+   }
+  },
+  "756b": {
+   "type": 13,
+   "params": {},
+   "deps": {
+    "frame": "ccf3",
+    "name": "2c68",
+    "operations": [
+     "f121",
+     "cc38",
+     "8435",
+     "fa84"
+    ],
+    "planes": [
+     "c895"
+    ],
+    "anchors": [
+     "dc6d",
+     "ea50"
+    ],
+    "interfaces": [
+     "5f20",
+     "5708"
+    ],
+    "material": "6999",
+    "library": "b903"
+   }
+  }
+ },
+ "serializableNodes": {
+  "Part": 0,
+  "Assembly": 1,
+  "Extrusion": 2,
+  "Sketch": 3,
+  "Point": 4,
+  "Plane": 5,
+  "Frame": 6,
+  "Line": 7,
+  "FloatParameter": 8,
+  "IntParameter": 9,
+  "BoolParameter": 10,
+  "StringParameter": 11,
+  "SketchOrigin": 12,
+  "PartRoot": 13,
+  "AssemblyRoot": 14,
+  "Circle": 15,
+  "Rectangle": 16,
+  "Square": 17,
+  "Polygon": 18,
+  "Hole": 19,
+  "Material": 20,
+  "Ellipse": 21,
+  "Lathe": 22,
+  "Axis": 23,
+  "Hexagon": 24,
+  "Fillet": 25,
+  "Chamfer": 26,
+  "Loft": 27,
+  "Shell": 28,
+  "CustomClosedShape": 29,
+  "Arc": 30,
+  "EllipseArc": 31,
+  "Spline": 32,
+  "SVGShape": 33,
+  "Helix3D": 34,
+  "Sweep": 35,
+  "Point3D": 36,
+  "FixedTranslationConstraint": 37,
+  "InterfaceGridSpec": 38,
+  "AssemblyInterface": 39,
+  "Sphere": 40,
+  "Mirror": 41,
+  "BoundingBox": 42,
+  "Scale": 43,
+  "Offset2D": 44,
+  "Bezier": 45,
+  "BSpline": 46,
+  "Wedge": 47,
+  "Section": 48,
+  "Split": 49,
+  "Project": 50,
+  "Text": 51,
+  "Draft": 52,
+  "FullRound": 53,
+  "Anchor": 54,
+  "JointLimits": 55,
+  "RigidJoint": 56,
+  "RevoluteJoint": 57,
+  "SliderJoint": 58,
+  "CylindricalJoint": 59,
+  "PlanarJoint": 60,
+  "BallJoint": 61,
+  "PinSlotJoint": 62,
+  "ScrewJoint": 63,
+  "PartModifier": 64,
+  "Connection": 65,
+  "GearRelation": 66,
+  "RackPinionRelation": 67,
+  "ScrewRelation": 68,
+  "LinearRelation": 69,
+  "Coincident": 70,
+  "PointOnLine": 71,
+  "Horizontal": 72,
+  "Vertical": 73,
+  "Parallel": 74,
+  "Perpendicular": 75,
+  "Equal": 76,
+  "Tangent": 77,
+  "Concentric": 78,
+  "Fix": 79,
+  "Distance": 80,
+  "HorizontalDistance": 81,
+  "VerticalDistance": 82,
+  "Angle": 83,
+  "Radius": 84,
+  "Diameter": 85,
+  "LibraryRef": 86,
+  "Interface": 87
+ }
+}

@@ -236,8 +236,8 @@ fn tessellate_face(f: &BFace, mp: &TessParams, out: &mut TriMesh) {
     }
 }
 
-/// Planar face: triangulate its uv region (outer loop plus any hole loops via
-/// bridge seams + ear clipping) and map back to 3D. Winding follows `sense`.
+/// Planar face: triangulate its uv region (outer loop plus any hole loops,
+/// with earcut) and map back to 3D. Winding follows `sense`.
 fn tessellate_planar(f: &BFace, out: &mut TriMesh) {
     let outer = &f.loops[0];
     if outer.len() < 3 {
@@ -251,30 +251,27 @@ fn tessellate_planar(f: &BFace, out: &mut TriMesh) {
         }
         return;
     }
-    // Holes: work in a CCW-normalized copy so bridging/ear-clipping see the
-    // expected orientations, then restore the original winding on emit.
-    let flip = area2_uv(outer) < 0.0;
-    let norm = |l: &UvLoop| -> Vec<(f64, f64)> {
-        if flip {
-            l.iter().rev().cloned().collect()
-        } else {
-            l.clone()
+    // Holes: earcut (visible bridges, collinear-safe, no partial output). It
+    // normalises each ring's winding itself; emit every triangle with the
+    // outer loop's winding so `sense` keeps its meaning.
+    let mut flat: Vec<[f64; 2]> = outer.iter().map(|&(u, v)| [u, v]).collect();
+    let mut starts = Vec::with_capacity(f.loops.len() - 1);
+    for h in &f.loops[1..] {
+        if h.len() >= 3 {
+            starts.push(flat.len());
+            flat.extend(h.iter().map(|&(u, v)| [u, v]));
         }
-    };
-    let outer_ccw = norm(outer);
-    let holes: Vec<Vec<(f64, f64)>> = f.loops[1..].iter().map(|h| norm(h)).collect();
-    let bridged = bridge_holes_uv(&outer_ccw, &holes);
-    let tris = ear_clip_uv(&bridged);
-    for t in tris {
-        let p: Vec<Pnt> = t
-            .iter()
-            .map(|&i| {
-                let (u, v) = bridged[i];
-                f.surface.value(u, v)
-            })
-            .collect();
-        // ear_clip emits CCW in the normalized frame; `flip` restores parity.
-        push_tri(out, p[0], p[1], p[2], f.sense ^ flip);
+    }
+    let ccw = area2_uv(outer) > 0.0;
+    for [ia, ib, ic] in crate::earcut::earcut(&flat, &starts) {
+        let (a, b, c) = (flat[ia], flat[ib], flat[ic]);
+        let tri_ccw = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0;
+        let p = |q: [f64; 2]| f.surface.value(q[0], q[1]);
+        if tri_ccw == ccw {
+            push_tri(out, p(a), p(b), p(c), f.sense);
+        } else {
+            push_tri(out, p(a), p(c), p(b), f.sense);
+        }
     }
 }
 
@@ -972,115 +969,6 @@ fn dist_to_loop_uv(p: (f64, f64), poly: &[(f64, f64)]) -> f64 {
         best = best.min(((p.0 - cx).powi(2) + (p.1 - cy).powi(2)).sqrt());
     }
     best
-}
-
-/// Do the open segments (a,b) and (c,d) properly intersect (interiors cross)?
-fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    let orient = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-    };
-    let eps = 1e-12;
-    let (o1, o2) = (orient(a, b, c), orient(a, b, d));
-    let (o3, o4) = (orient(c, d, a), orient(c, d, b));
-    o1 * o2 < -eps && o3 * o4 < -eps
-}
-
-/// Merge hole loops into the outer loop with bridge seams, producing one
-/// simple (seam-degenerate) polygon that ear clipping can triangulate.
-/// `outer` must be CCW and each hole CW, all in the same uv frame.
-fn bridge_holes_uv(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<(f64, f64)> {
-    let mut poly: Vec<(f64, f64)> = outer.to_vec();
-    let mut hs: Vec<&Vec<(f64, f64)>> = holes.iter().collect();
-    // bridge right-most holes first so seams never cross later bridges
-    hs.sort_by(|a, b| {
-        let ma = a.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-        let mb = b.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
-        mb.partial_cmp(&ma).unwrap()
-    });
-    for h in hs {
-        let (mi, &m) = h
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.0.partial_cmp(&b.0).unwrap())
-            .unwrap();
-        // nearest polygon vertex visible from m (bridge must cross nothing)
-        let mut best: Option<(usize, f64)> = None;
-        for (j, &p) in poly.iter().enumerate() {
-            let d2 = (p.0 - m.0).powi(2) + (p.1 - m.1).powi(2);
-            if best.is_some_and(|(_, bd)| d2 >= bd) {
-                continue;
-            }
-            let crosses = |loop_pts: &[(f64, f64)]| {
-                let n = loop_pts.len();
-                (0..n).any(|k| segments_cross(m, p, loop_pts[k], loop_pts[(k + 1) % n]))
-            };
-            if !crosses(&poly) && !crosses(h) {
-                best = Some((j, d2));
-            }
-        }
-        let Some((j, _)) = best else { continue };
-        let mut newp = Vec::with_capacity(poly.len() + h.len() + 2);
-        newp.extend_from_slice(&poly[..=j]);
-        for k in 0..=h.len() {
-            newp.push(h[(mi + k) % h.len()]);
-        }
-        newp.push(poly[j]);
-        newp.extend_from_slice(&poly[j + 1..]);
-        poly = newp;
-    }
-    poly
-}
-
-/// Ear-clip a (possibly seam-degenerate) CCW uv polygon into triangles.
-fn ear_clip_uv(poly: &[(f64, f64)]) -> Vec<[usize; 3]> {
-    let n = poly.len();
-    let mut idx: Vec<usize> = (0..n).collect();
-    let mut tris = Vec::new();
-    let tri_area2 = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| {
-        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-    };
-    let mut stuck = 0usize;
-    while idx.len() > 3 {
-        let m = idx.len();
-        let mut clipped = false;
-        for i in 0..m {
-            let (pi, ci, ni) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
-            let (a, b, c) = (poly[pi], poly[ci], poly[ni]);
-            if tri_area2(a, b, c) <= 1e-12 {
-                continue; // reflex or degenerate corner
-            }
-            let mut ear = true;
-            for &j in &idx {
-                if j == pi || j == ci || j == ni {
-                    continue;
-                }
-                let p = poly[j];
-                if tri_area2(a, b, p) > 1e-12
-                    && tri_area2(b, c, p) > 1e-12
-                    && tri_area2(c, a, p) > 1e-12
-                {
-                    ear = false;
-                    break;
-                }
-            }
-            if ear {
-                tris.push([pi, ci, ni]);
-                idx.remove(i);
-                clipped = true;
-                break;
-            }
-        }
-        if !clipped {
-            stuck += 1;
-            if stuck > 1 {
-                break; // numerical dead end: emit what we have
-            }
-        }
-    }
-    if idx.len() == 3 {
-        tris.push([idx[0], idx[1], idx[2]]);
-    }
-    tris
 }
 
 /// Subtract an infinite cylinder (axis through `origin` along `dir`, radius
