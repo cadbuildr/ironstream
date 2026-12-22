@@ -68,8 +68,8 @@ fn mesh_tolerances_follow_occt() {
     // A 500 mm circle at 32 segments sits 2.4 mm off: the 1 mm deflection
     // asks for 50 (rounded up to a multiple of 4).
     assert_eq!(mp.segs_for(500.0), 52);
-    // Small circles: fewer segments, as OCCT's minimum size drops points.
-    assert!(mp.segs_for(0.1) < 32);
+    // Small circles keep the angular step: detail does not depend on size.
+    assert_eq!(mp.segs_for(0.001), 32);
     // No tolerances = the kernel default, unchanged.
     let d = MeshParams::default();
     assert_eq!(

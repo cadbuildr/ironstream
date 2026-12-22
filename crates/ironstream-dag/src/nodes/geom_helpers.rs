@@ -292,15 +292,29 @@ pub fn curve_points(state: &State, c: &Curve2) -> Vec<P2> {
     }
 }
 
+/// An open shape as a world polyline.
+pub struct OpenCurve {
+    pub pts: Vec<Pnt>,
+    /// Where one curve of the shape ends and the next starts (indices into
+    /// `pts`, both ends of the polyline excluded).
+    pub joints: Vec<usize>,
+}
+
 /// An open shape (CustomOpenShape, a single curve) as a world polyline, its
 /// curves chained end to end (each flipped to continue the last).
 pub fn resolve_open_curve(state: &State, shape_id: &str, plane: &Trsf) -> Option<Vec<Pnt>> {
+    resolve_open_edges(state, shape_id, plane).map(|c| c.pts)
+}
+
+/// [`resolve_open_curve`], keeping where its curves meet.
+pub fn resolve_open_edges(state: &State, shape_id: &str, plane: &Trsf) -> Option<OpenCurve> {
     let curves: Vec<Curve2> = match state.profiles.get(shape_id) {
         Some(p) => p.curves.clone(),
         None => vec![state.curves.get(shape_id)?.clone()],
     };
     let close = |a: P2, b: P2| (a.x - b.x).hypot(a.y - b.y) < 1e-7;
     let mut out: Vec<P2> = Vec::new();
+    let mut joints = Vec::new();
     for c in &curves {
         let mut pts = curve_points(state, c);
         if pts.is_empty() {
@@ -314,13 +328,20 @@ pub fn resolve_open_curve(state: &State, shape_id: &str, plane: &Trsf) -> Option
             if close(pts[0], last) {
                 pts.remove(0);
             }
+            if !pts.is_empty() {
+                joints.push(out.len() - 1);
+            }
         }
         out.extend(pts);
     }
-    (out.len() >= 2).then(|| {
-        out.iter()
+    joints.dedup();
+    joints.retain(|&j| j > 0 && j + 1 < out.len());
+    (out.len() >= 2).then(|| OpenCurve {
+        pts: out
+            .iter()
             .map(|p| plane.apply_point(Pnt::new(p.x, p.y, 0.0)))
-            .collect()
+            .collect(),
+        joints,
     })
 }
 

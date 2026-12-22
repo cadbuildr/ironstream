@@ -20,6 +20,7 @@ mod curves;
 mod curves_extra;
 mod edits;
 mod geom_helpers;
+mod loft_sheet;
 mod misc;
 pub mod sheet_metal;
 mod sm_loft;
@@ -1423,70 +1424,12 @@ fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
 /// its local loft direction keeping vertex 0 (so vertex j pairs with vertex j
 /// along a curling spine such as a helix), and the result is flipped outward
 /// by signed volume. Mirrors castiron's `loft_solid`.
-/// Dense sections of a smooth (non-ruled) loft: each matched point runs on
-/// the curve through its sections, uniformly parameterised (OCCT
-/// ThruSections): the polynomial through them for up to four sections, a
-/// natural cubic spline beyond.
-fn smooth_sections(secs: &[Vec<Pnt>], per_span: usize) -> Vec<Vec<Pnt>> {
-    let k = secs.len();
-    let n = secs[0].len();
-    let samples = (k - 1) * per_span;
-    let ts: Vec<f64> = (0..=samples).map(|i| i as f64 / samples as f64).collect();
-    let knots: Vec<f64> = (0..k).map(|i| i as f64 / (k - 1) as f64).collect();
-    // per point index: the curve through its k positions, evaluated at ts
-    let mut out = vec![Vec::with_capacity(n); ts.len()];
-    for j in 0..n {
-        let ys: Vec<Pnt> = secs.iter().map(|s| s[j]).collect();
-        let eval: Box<dyn Fn(f64) -> Pnt> = if k <= 4 {
-            let knots = knots.clone();
-            Box::new(move |t: f64| {
-                let mut p = Pnt::origin();
-                for a in 0..k {
-                    let mut l = 1.0;
-                    for b in 0..k {
-                        if a != b {
-                            l *= (t - knots[b]) / (knots[a] - knots[b]);
-                        }
-                    }
-                    p = p + ys[a] * l;
-                }
-                p
-            })
-        } else {
-            // natural cubic spline, uniform spacing h
-            let h = 1.0 / (k - 1) as f64;
-            let mut m = vec![Pnt::origin(); k]; // second derivatives
-            let (mut c, mut d) = (vec![0.0; k], vec![Pnt::origin(); k]);
-            for i in 1..k - 1 {
-                let rhs = (ys[i + 1] - ys[i] * 2.0 + ys[i - 1]) * (6.0 / (h * h));
-                let denom = 4.0 - c[i - 1];
-                c[i] = 1.0 / denom;
-                d[i] = (rhs - d[i - 1]) * (1.0 / denom);
-            }
-            for i in (1..k - 1).rev() {
-                m[i] = d[i] - m[i + 1] * c[i];
-            }
-            Box::new(move |t: f64| {
-                let i = ((t / h).floor() as usize).min(k - 2);
-                let (a, b) = (i as f64 * h, (i + 1) as f64 * h);
-                let (u, v) = ((b - t) / h, (t - a) / h);
-                ys[i] * u
-                    + ys[i + 1] * v
-                    + (m[i] * (u * u * u - u) + m[i + 1] * (v * v * v - v)) * (h * h / 6.0)
-            })
-        };
-        for (r, &t) in out.iter_mut().zip(&ts) {
-            r.push(eval(t));
-        }
-    }
-    out
-}
-
 fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
-    loft_sections_smooth(sections, false)
+    loft_sections_smooth(sections, None)
 }
 
-fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
+/// [`loft_sections`]; with mesh params, smooth instead of ruled.
+fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> Solid {
     let secs: Vec<&Vec<Pnt>> = sections.iter().filter(|s| s.len() >= 3).collect();
     if secs.len() < 2 {
         return Solid::empty();
@@ -1552,10 +1495,9 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: bool) -> Solid {
             secs[i] = r;
         }
     }
-    let secs = if smooth && k >= 3 {
-        smooth_sections(&secs, 16)
-    } else {
-        secs
+    let secs = match smooth {
+        Some(mp) if k >= 3 => loft_sheet::smooth_sections(&secs, mp),
+        _ => secs,
     };
     let k = secs.len();
     let mut m = TriMesh::new();
@@ -1729,7 +1671,12 @@ fn pipe_shell(sections: &[Vec<Pnt>], path: &[Pnt]) -> Solid {
 /// Loft with guide rails (port of the OCCT kernel's `railLoft`): sections
 /// as polar radii r(θ) about their plane origins, six intermediate sections
 /// per gap bent onto every rail with a cos² bump, then a smooth loft.
-fn guided_loft(sections: &[Vec<Pnt>], planes: &[Trsf], rails: &[Vec<Pnt>]) -> Option<Solid> {
+fn guided_loft(
+    sections: &[Vec<Pnt>],
+    planes: &[Trsf],
+    rails: &[Vec<Pnt>],
+    mp: &MeshParams,
+) -> Option<Solid> {
     const NT: usize = 96;
     const PER_GAP: usize = 6;
     let n = sections.len();
@@ -1873,7 +1820,7 @@ fn guided_loft(sections: &[Vec<Pnt>], planes: &[Trsf], rails: &[Vec<Pnt>]) -> Op
             all.push(ring(&bent, o, x, y));
         }
     }
-    Some(loft_sections_smooth(&all, true))
+    Some(loft_sections_smooth(&all, Some(mp)))
 }
 
 fn edits_part_trsf(state: &State, id: &str) -> Trsf {
@@ -1901,38 +1848,29 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     let open = shape_ids
         .iter()
         .any(|s| state.type_of.get(s).is_some_and(|t| t == "CustomOpenShape"));
+    let ruled = state.resolve_bool(&dep_id(&node.deps, "ruled"));
     if is_surface && open {
-        // OCCT's SurfaceLoft through open curves: a ruled open sheet
-        // (replicad's loftWith defaults to ruled)
-        let mut rows: Vec<Vec<Pnt>> = Vec::new();
+        let mut sections = Vec::new();
         for (i, sid) in shape_ids.iter().enumerate() {
             let plane = sketch_ids
                 .get(i)
                 .map(|s| resolve_section_plane(state, s))
                 .unwrap_or_else(Trsf::identity);
-            if let Some(c) = resolve_open_curve(state, sid, &plane) {
-                rows.push(c);
+            if let Some(c) = resolve_open_edges(state, sid, &plane) {
+                sections.push(c);
             }
         }
-        if rows.len() < 2 {
+        if sections.len() < 2 {
             state.error(format!("SurfaceLoft#{id}: fewer than 2 resolved sections"));
             return;
         }
-        let n = rows
-            .iter()
-            .map(|r| r.len())
-            .max()
-            .unwrap_or(2)
-            .clamp(64, 128);
-        let rows: Vec<Vec<Pnt>> = rows
-            .iter()
-            .map(|r| crate::features::resample_polyline(r, n))
-            .collect();
-        let sheet = crate::features::sheet_from_rows(&rows, false);
+        let (sheet, faces) = loft_sheet::loft_sheet(&sections, ruled, &state.mesh_params);
+        let mut solid = Solid::from_mesh(sheet.clone());
+        solid.add_patch(faces);
         state.operations.insert(
             id.to_string(),
             OpResult {
-                solid: Solid::from_mesh(sheet.clone()),
+                solid,
                 cut: is_cut,
                 shape: OpShape::Sheet(sheet),
             },
@@ -1956,7 +1894,6 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
     }
-    let ruled = is_surface || state.resolve_bool(&dep_id(&node.deps, "ruled"));
     if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
         let t = edits_part_trsf(state, id);
         let path: Vec<Pnt> = path.iter().map(|p| t.apply_point(*p)).collect();
@@ -1986,7 +1923,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
             .iter()
             .map(|s| resolve_section_plane(state, s))
             .collect();
-        let Some(solid) = guided_loft(&sections, &planes, &guides) else {
+        let Some(solid) = guided_loft(&sections, &planes, &guides, &state.mesh_params) else {
             state.error(format!(
                 "Loft#{id}: guides must run section to section on parallel planes"
             ));
@@ -2002,7 +1939,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         );
         return;
     }
-    let solid = loft_sections_smooth(&sections, !ruled);
+    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params));
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps
         let mesh = solid.mesh();

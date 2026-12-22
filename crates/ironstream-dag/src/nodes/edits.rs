@@ -658,7 +658,14 @@ pub fn op_thicken(state: &mut State, id: &str, node: &DagNode) -> bool {
     } else {
         (t, 0.0)
     };
-    let solid = features::thicken_sheet(sheet, a, b);
+    // a loft knows which face each triangle of its sheet is on
+    let faces: Option<Vec<u32>> = src
+        .solid
+        .patches()
+        .first()
+        .map(|p| p.face_ids().collect())
+        .filter(|f: &Vec<u32>| f.len() == sheet.tris.len());
+    let solid = features::thicken_faces(sheet, faces.as_deref(), a, b);
     let cut = state.resolve_bool(&dep_id(&node.deps, "cut"));
     state.operations.insert(
         id.to_string(),

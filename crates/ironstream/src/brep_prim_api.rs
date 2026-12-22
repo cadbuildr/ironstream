@@ -24,9 +24,9 @@ pub struct MeshParams {
     pub lat_segments: usize,
     /// Shortest facet edge along a circle, in model units. Circles too small
     /// for `circle_segments` edges of this length get fewer segments (never
-    /// below 8), as OCCT's mesher drops points closer than its minimum size:
-    /// a 0.1 mm bore gets 8 segments, a 0.5 mm bead 40, anything above
-    /// ~0.8 mm radius the full count. 0 disables it.
+    /// below 8), as OCCT's mesher drops points closer than its minimum size.
+    /// 0 (the default) disables it: a circle's resolution is an angle, the
+    /// same at every size, so one shape meshes alike at 1 mm and at 30 m.
     pub min_edge: f64,
     /// Linear deflection (OCCT's mesh `tolerance`): the most a facet may sit
     /// off its circle. Large circles that `circle_segments` would leave
@@ -40,7 +40,7 @@ impl Default for MeshParams {
         Self {
             circle_segments: 64,
             lat_segments: 32,
-            min_edge: 0.08,
+            min_edge: 0.0,
             deflection: 0.0,
         }
     }
@@ -54,8 +54,9 @@ impl MeshParams {
     /// linear deflection, `angular_tolerance` the largest angle (radians)
     /// between neighbouring facets, as `BRepMesh_IncrementalMesh` takes them.
     /// A circle gets `2π / angular_tolerance` segments, more where the
-    /// deflection asks for it; edges shorter than a tenth of the deflection
-    /// are dropped (OCCT's default minimum size).
+    /// deflection asks for it. The deflection, a length the caller picked,
+    /// only ever adds detail: small circles keep their angular step (OCCT
+    /// would drop their edges shorter than a tenth of it).
     pub fn from_tolerances(tolerance: f64, angular_tolerance: f64) -> Self {
         let mut mp = Self::default();
         if angular_tolerance.is_finite() && angular_tolerance > 0.0 {
@@ -65,7 +66,6 @@ impl MeshParams {
         }
         if tolerance.is_finite() && tolerance > 0.0 {
             mp.deflection = tolerance;
-            mp.min_edge = 0.1 * tolerance;
         }
         mp
     }

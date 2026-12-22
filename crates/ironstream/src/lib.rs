@@ -6534,6 +6534,8 @@ pub mod select3d_owner;
 pub mod select3d_sens;
 pub mod top_exp;
 pub mod top_loc;
+/// Provenance of freeform faces.
+pub mod smooth_patch;
 pub mod topods;
 pub mod topods_compound_builder;
 pub mod topods_vertex;
