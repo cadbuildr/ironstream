@@ -120,6 +120,8 @@ struct Plate {
     scale: f64,
     /// Where the bend starts (mm along the plate).
     bend_from: f64,
+    /// Degrees it turns by at one section, on top of the bend.
+    kink: f64,
     ruled: bool,
     /// Sections are an L (two edges at 90°) instead of one straight line.
     angle_bar: bool,
@@ -130,6 +132,7 @@ struct Plate {
 const PLATE: Plate = Plate {
     scale: 1.0,
     bend_from: 5000.0,
+    kink: 0.0,
     ruled: false,
     angle_bar: false,
     slot: false,
@@ -146,7 +149,8 @@ impl Plate {
             let z = 250.0 * i as f64;
             let bent = (z - self.bend_from).max(0.0) / 1000.0;
             // the bow: 0 to about 40 degrees off the centre line
-            let (x, lean) = (11.0 * bent * bent * bent, 0.02 * bent);
+            let (mut x, lean) = (11.0 * bent * bent * bent, 0.02 * bent);
+            x += (z - 7000.0).max(0.0) * self.kink.to_radians().tan();
             let mut pts = vec![[x, 0.0], [x + 80.0 * lean.sin(), 80.0 * lean.cos()]];
             if self.angle_bar {
                 pts.push([pts[1][0] + 60.0, pts[1][1]]);
@@ -254,6 +258,16 @@ fn a_smooth_plate_is_six_faces_with_triangles_only_where_it_bends() {
     // It took 64 columns across the straight 80 mm: 10 000 triangles.
     assert!((300..1500).contains(&tris), "{tris} triangles");
     // The default mesh steps 5.625 degrees at a time.
+    let bend = largest_smooth_angle(s.mesh(), 45.0);
+    assert!(bend < 5.7, "facets meet at {bend} degrees");
+}
+
+#[test]
+fn a_plate_that_turns_at_one_section_is_rounded_there() {
+    let s = Plate { kink: 7.0, ..PLATE }.solid();
+    let (_, faces, edges) = counts(&s);
+    assert_eq!((faces, edges), (6, 12));
+    assert_eq!(bad_edges(s.mesh()), 0);
     let bend = largest_smooth_angle(s.mesh(), 45.0);
     assert!(bend < 5.7, "facets meet at {bend} degrees");
 }

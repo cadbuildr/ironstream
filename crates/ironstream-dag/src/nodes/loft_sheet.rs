@@ -112,9 +112,33 @@ impl<'a> Columns<'a> {
                 * (1.0 / 6.0)
     }
 
+    /// Segments along every span: enough for each on its own, then more
+    /// where two spans still meet at more than the angle (a loft that turns
+    /// at one section).
+    pub fn spans(&self, fine: &Fineness) -> Vec<usize> {
+        let mut steps: Vec<usize> = (0..self.rows.len() - 1)
+            .map(|i| self.steps(i, fine))
+            .collect();
+        for i in 1..steps.len() {
+            while self.smooth && steps[i - 1].min(steps[i]) < MAX_STEPS {
+                let (before, after) = (1.0 / steps[i - 1] as f64, 1.0 / steps[i] as f64);
+                let wide = (0..self.rows[i].len()).any(|j| {
+                    let (a, c) = (self.at(j, i - 1, 1.0 - before), self.at(j, i, after));
+                    turn(a, self.rows[i][j], c) > fine.angle
+                });
+                if !wide {
+                    break;
+                }
+                let coarser = if before >= after { i - 1 } else { i };
+                steps[coarser] += 1;
+            }
+        }
+        steps
+    }
+
     /// Segments span `i` needs along the loft for its curves to turn by at
     /// most `angle` a facet and sag by at most `sag`.
-    pub fn steps(&self, i: usize, fine: &Fineness) -> usize {
+    fn steps(&self, i: usize, fine: &Fineness) -> usize {
         const PROBES: usize = 8;
         if !self.smooth {
             return 1;
@@ -166,8 +190,7 @@ pub fn smooth_sections(secs: &[Vec<Pnt>], mp: &MeshParams) -> Vec<Vec<Pnt>> {
     let cols = Columns::new(secs, true);
     let n = secs[0].len();
     let mut out = Vec::new();
-    for i in 0..secs.len() - 1 {
-        let steps = cols.steps(i, &fine);
+    for (i, steps) in cols.spans(&fine).into_iter().enumerate() {
         for s in 0..steps {
             let f = s as f64 / steps as f64;
             out.push((0..n).map(|j| cols.at(j, i, f)).collect());
@@ -191,9 +214,9 @@ pub fn loft_sheet(sections: &[OpenCurve], ruled: bool, mp: &MeshParams) -> (TriM
 
     // segments along each span, then the splits a twisted column still needs
     let mut across = vec![1usize; n - 1];
-    let mut along = Vec::with_capacity(rows.len() - 1);
-    for i in 0..rows.len() - 1 {
-        let mut steps = cols.steps(i, &fine) as f64;
+    let mut along = cols.spans(&fine);
+    for (i, along) in along.iter_mut().enumerate() {
+        let mut steps = *along as f64;
         let mut twists = Vec::with_capacity(n - 1);
         for j in 0..n - 1 {
             let (twist, turned) = twist(
@@ -214,7 +237,7 @@ pub fn loft_sheet(sections: &[OpenCurve], ruled: bool, mp: &MeshParams) -> (TriM
             let q = (cells / steps as f64 - 1e-9).ceil().max(1.0) as usize;
             *a = (*a).max(q.min(MAX_STEPS));
         }
-        along.push(steps);
+        *along = steps;
     }
 
     let dense = |i: usize, f: f64| -> Vec<Pnt> {
