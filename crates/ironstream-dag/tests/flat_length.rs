@@ -34,13 +34,17 @@ fn flat_and_rest(r: &CompileResult) -> (&PartResult, Vec<&PartResult>) {
     (flat[0], rest)
 }
 
-/// `length` along y and `width` along x, one sheet thick, with no holes.
-fn assert_flat(p: &PartResult, width: f64, length: f64) {
-    assert!(
-        (size(p, 1) - length).abs() < 1e-6,
-        "{} vs {length}",
-        size(p, 1)
-    );
+/// The pattern is `length` × `width` in the sheet's own frame (the examples turn
+/// some parts in the scene), and the part is that plate with no holes.
+fn assert_flat(r: &CompileResult, p: &PartResult, width: f64, length: f64) {
+    let outlines = &r.flat_patterns[&p.node_id].outlines;
+    let ys = || {
+        outlines
+            .iter()
+            .flat_map(|o| o.polyline.iter().map(|q| q[1]))
+    };
+    let l = ys().fold(f64::MIN, f64::max) - ys().fold(f64::MAX, f64::min);
+    assert!((l - length).abs() < 1e-6, "{l} vs {length}");
     let v = p.solid.volume();
     assert!((v - width * length * T).abs() < 1e-3, "volume {v}");
 }
@@ -51,7 +55,7 @@ fn one_bend() {
     let r = build("sm_unfolded_bracket");
     let length = 40.0 - SETBACK + ALLOWANCE + 20.0;
     assert!((length - 59.953).abs() < 1e-3);
-    assert_flat(&r.parts[0], 60.0, length);
+    assert_flat(&r, &r.parts[0], 60.0, length);
 }
 
 #[test]
@@ -61,7 +65,7 @@ fn four_bends_in_a_row() {
     let r = build("sm_hat_channel");
     let length = 30.0 + 2.0 * 20.0 + 2.0 * 12.0 + 4.0 * (ALLOWANCE - SETBACK);
     assert!((length - 93.812).abs() < 1e-3);
-    assert_flat(flat_and_rest(&r).0, 80.0, length);
+    assert_flat(&r, flat_and_rest(&r).0, 80.0, length);
 }
 
 #[test]
@@ -72,7 +76,7 @@ fn two_bends_and_one_refolded() {
     let (flat, rest) = flat_and_rest(&r);
     let length = 40.0 + 2.0 * (ALLOWANCE - SETBACK + 25.0);
     assert!((length - 89.906).abs() < 1e-3);
-    assert_flat(flat, 80.0, length);
+    assert_flat(&r, flat, 80.0, length);
 
     // The refolded bend stands where the folded body has it (the wall top at
     // the same height), and the back wall lies where the flat pattern has it.
