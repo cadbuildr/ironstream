@@ -84,16 +84,16 @@ pub fn collect(input: &CompilerInputDag, state: &State) -> Construction {
             .unwrap_or(false)
     };
     for id in input.topo_order() {
-        let Some(node) = input.node(&id) else {
+        let Some(node) = input.node(id) else {
             continue;
         };
-        match input.type_name_of(node, &names).as_str() {
+        match input.type_name(node, &names).as_ref() {
             "Frame" => {
-                let Some(t) = state.frames.get(&id) else {
+                let Some(t) = state.frames.get(id) else {
                     continue;
                 };
                 out.frames.push(FrameInfo {
-                    id: id.clone(),
+                    id: id.to_string(),
                     name: string_of(&node.deps, "name"),
                     parent_id: dep_id(&node.deps, "top_frame")
                         .filter(|p| state.frames.contains_key(p)),
@@ -102,11 +102,11 @@ pub fn collect(input: &CompilerInputDag, state: &State) -> Construction {
                 });
             }
             "Plane" => {
-                let Some(t) = state.planes.get(&id) else {
+                let Some(t) = state.planes.get(id) else {
                     continue;
                 };
                 out.planes.push(PlaneInfo {
-                    id: id.clone(),
+                    id: id.to_string(),
                     name: string_of(&node.deps, "name"),
                     frame_id: dep_id(&node.deps, "frame"),
                     transform: *t,

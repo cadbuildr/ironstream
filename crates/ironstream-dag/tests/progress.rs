@@ -7,13 +7,14 @@ use std::path::PathBuf;
 
 type Seen = (String, String, usize, Option<(String, usize)>);
 
-/// Compiles every corpus fixture with and without the callback.
+/// Compiles every small fixture with and without the callback.
 #[test]
 fn parts_are_reported_once_in_result_order_and_final() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/corpus");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut assemblies = 0;
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap()
+    let mut paths: Vec<PathBuf> = ["corpus", "nodes", "session"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(fixtures.join(dir)).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
         // (the big ones take minutes in a debug build)
@@ -64,5 +65,5 @@ fn parts_are_reported_once_in_result_order_and_final() {
             assemblies += (seen.len() > 1) as usize;
         }
     }
-    assert!(assemblies > 2, "the corpus has assemblies");
+    assert!(assemblies > 2, "the fixtures have assemblies");
 }

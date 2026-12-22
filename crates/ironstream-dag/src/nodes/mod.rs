@@ -6,7 +6,7 @@
 //! Handlers resolve their dependencies from [`State`] and write their result
 //! back under the node id.
 
-use crate::dag::{dep_id, dep_ids, CompilerInputDag, DagNode};
+use crate::dag::{dep_id, dep_ids, each_dep, ids_in, CompilerInputDag, DagNode};
 use crate::instance::{self, Role};
 use crate::state::{
     Curve2, Helix, OpResult, OpShape, PartInstance, PartResult, Profile, SketchInfo, State, P2,
@@ -2967,42 +2967,35 @@ pub fn compile_with(
     on_part: &mut dyn FnMut(crate::Progress),
 ) {
     let names = input.type_names();
+    let order = input.topo_order();
     // owner part frame of every node reachable from a part's operations
-    for id in input.topo_order() {
-        let Some(node) = input.node(&id) else {
+    for id in &order {
+        let Some(node) = input.node(id) else {
             continue;
         };
-        let tn = input.type_name_of(node, &names);
+        let tn = input.type_name(node, &names);
         if tn != "Part" && tn != "PartRoot" {
             continue;
         }
         let Some(frame) = dep_id(&node.deps, "frame") else {
             continue;
         };
-        let mut stack = dep_ids(&node.deps, "operations");
+        let operations = node.deps.get("operations");
+        let mut stack: Vec<&str> = operations.into_iter().flat_map(ids_in).collect();
         let mut seen = std::collections::HashSet::new();
         while let Some(n) = stack.pop() {
-            if !seen.insert(n.clone()) {
+            if !seen.insert(n) {
                 continue;
             }
-            let Some(nn) = input.node(&n) else { continue };
-            let t = input.type_name_of(nn, &names);
+            let Some(nn) = input.node(n) else { continue };
+            let t = input.type_name(nn, &names);
             if t == "Part" || t == "PartRoot" {
                 continue;
             }
-            state
-                .owner_frame
-                .entry(n.clone())
-                .or_insert_with(|| frame.clone());
-            for v in nn.deps.as_object().into_iter().flat_map(|o| o.values()) {
-                match v {
-                    serde_json::Value::String(s) => stack.push(s.clone()),
-                    serde_json::Value::Array(a) => {
-                        stack.extend(a.iter().filter_map(|x| x.as_str().map(String::from)))
-                    }
-                    _ => {}
-                }
+            if !state.owner_frame.contains_key(n) {
+                state.owner_frame.insert(n.to_string(), frame.clone());
             }
+            stack.extend(each_dep(&nn.deps));
         }
     }
     state.preexisting_parts = state.part_cache.keys().copied().collect();
@@ -3011,7 +3004,7 @@ pub fn compile_with(
     let mut source = state.part_source.take();
     let mut fetched: std::collections::HashMap<instance::Key, Solid> = Default::default();
     let held = &state.preexisting_parts;
-    let plan = instance::plan(input, &names, &mut |key| {
+    let plan = instance::plan(input, &order, &names, &mut |key| {
         if held.contains(&key) || fetched.contains_key(&key) {
             return true;
         }
@@ -3029,33 +3022,33 @@ pub fn compile_with(
         state.preexisting_parts.insert(key);
         state.part_cache.insert(key, solid);
     }
-    for id in input.topo_order() {
-        let Some(node) = input.node(&id) else {
+    for id in order {
+        let Some(node) = input.node(id) else {
             continue;
         };
-        if state.plan.skip.contains(&id) {
+        if state.plan.skip.contains(id) {
             state.stats.ops_skipped += 1;
             continue;
         }
         let type_name = input.type_name_of(node, &names);
-        state.type_of.insert(id.clone(), type_name.clone());
-        if let Some(key) = state.plan.op_keys.get(&id).copied() {
+        state.type_of.insert(id.to_string(), type_name.clone());
+        if let Some(key) = state.plan.op_keys.get(id).copied() {
             if let Some(op) = state.op_cache.get(&key).cloned() {
-                state.operations.insert(id.clone(), op);
+                state.operations.insert(id.to_string(), op);
                 state.used_ops.insert(key);
                 state.stats.ops_cached += 1;
                 continue;
             }
-            dispatch(state, &type_name, &id, node);
+            dispatch(state, &type_name, id, node);
             state.stats.ops_built += 1;
-            if let Some(op) = state.operations.get(&id).cloned() {
+            if let Some(op) = state.operations.get(id).cloned() {
                 state.op_cache.insert(key, op);
                 state.used_ops.insert(key);
             }
             continue;
         }
         let done = state.part_order.len();
-        dispatch(state, &type_name, &id, node);
+        dispatch(state, &type_name, id, node);
         if state.part_order.len() > done {
             on_part(crate::Progress { state });
         }
