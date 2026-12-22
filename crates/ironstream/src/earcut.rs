@@ -17,6 +17,8 @@ struct Node {
 struct Ctx<'a> {
     n: Vec<Node>,
     out: &'a mut Vec<[usize; 3]>,
+    /// Look vertices up by position (tests turn it off to compare).
+    indexed: bool,
 }
 
 fn area(p: &Node, q: &Node, r: &Node) -> f64 {
@@ -58,6 +60,80 @@ fn point_in_triangle(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, px: f
     (cx - px) * (ay - py) >= (ax - px) * (cy - py)
         && (ax - px) * (by - py) >= (bx - px) * (ay - py)
         && (bx - px) * (cy - py) >= (cx - px) * (by - py)
+}
+
+/// Outlines shorter than this are scanned; a grid would cost more than it saves.
+const GRID_FROM: usize = 64;
+
+/// The vertices of one ring by position, so a candidate ear is checked against
+/// the few vertices near it instead of the whole outline (thousands of
+/// vertices on a plate with many holes, once per ear). `is_ear` gives the same
+/// answer with and without it, so the triangles are the same.
+struct Grid {
+    x0: f64,
+    y0: f64,
+    per_x: f64,
+    per_y: f64,
+    nx: usize,
+    ny: usize,
+    /// Where each cell starts in `nodes`, plus the end.
+    start: Vec<u32>,
+    nodes: Vec<u32>,
+}
+
+impl Grid {
+    fn new(n: &[Node], ring: &[u32]) -> Grid {
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &p in ring {
+            let p = &n[p as usize];
+            x0 = x0.min(p.x);
+            y0 = y0.min(p.y);
+            x1 = x1.max(p.x);
+            y1 = y1.max(p.y);
+        }
+        // about one cell per vertex, as square as the ring allows
+        let (w, h) = ((x1 - x0).max(1e-300), (y1 - y0).max(1e-300));
+        let cells = ring.len() as f64;
+        let nx = (cells * w / h).sqrt().clamp(1.0, cells) as usize;
+        let ny = (ring.len() / nx).max(1);
+        let mut grid = Grid {
+            x0,
+            y0,
+            per_x: nx as f64 / w,
+            per_y: ny as f64 / h,
+            nx,
+            ny,
+            start: vec![0; nx * ny + 1],
+            nodes: vec![0; ring.len()],
+        };
+        let cell: Vec<usize> = ring
+            .iter()
+            .map(|&p| grid.row(n[p as usize].y) * nx + grid.col(n[p as usize].x))
+            .collect();
+        for &c in &cell {
+            grid.start[c + 1] += 1;
+        }
+        for c in 0..nx * ny {
+            grid.start[c + 1] += grid.start[c];
+        }
+        let mut slot = grid.start.clone();
+        for (&p, &c) in ring.iter().zip(&cell) {
+            grid.nodes[slot[c] as usize] = p;
+            slot[c] += 1;
+        }
+        grid
+    }
+
+    // Both never decrease with their argument, so the cells from `col(a)` to
+    // `col(b)` hold every vertex with `a <= x <= b`, rounding included.
+    fn col(&self, x: f64) -> usize {
+        (((x - self.x0) * self.per_x) as usize).min(self.nx - 1)
+    }
+
+    fn row(&self, y: f64) -> usize {
+        (((y - self.y0) * self.per_y) as usize).min(self.ny - 1)
+    }
 }
 
 impl<'a> Ctx<'a> {
@@ -144,7 +220,7 @@ impl<'a> Ctx<'a> {
         end
     }
 
-    fn is_ear(&self, ear: usize) -> bool {
+    fn is_ear(&self, ear: usize, grid: Option<&Grid>) -> bool {
         let (a, b, c) = (self.n[ear].prev, ear, self.n[ear].next);
         if self.a3(a, b, c) >= 0.0 {
             return false;
@@ -154,29 +230,59 @@ impl<'a> Ctx<'a> {
         let y0 = na.y.min(nb.y).min(nc.y);
         let x1 = na.x.max(nb.x).max(nc.x);
         let y1 = na.y.max(nb.y).max(nc.y);
-        let mut p = nc.next;
-        while p != a {
+        let blocks = |p: usize| {
             let np = &self.n[p];
-            if np.x >= x0
+            np.x >= x0
                 && np.x <= x1
                 && np.y >= y0
                 && np.y <= y1
                 && point_in_triangle(na.x, na.y, nb.x, nb.y, nc.x, nc.y, np.x, np.y)
                 && self.a3(np.prev, p, np.next) >= 0.0
-            {
+        };
+        if let Some(g) = grid {
+            let (from, to) = (g.col(x0), g.col(x1));
+            return !(g.row(y0)..=g.row(y1)).any(|row| {
+                let cells = g.start[row * g.nx + from] as usize..g.start[row * g.nx + to + 1] as usize;
+                g.nodes[cells].iter().any(|&p| {
+                    let p = p as usize;
+                    p != a && p != b && p != c && self.in_ring(p) && blocks(p)
+                })
+            });
+        }
+        let mut p = nc.next;
+        while p != a {
+            if blocks(p) {
                 return false;
             }
-            p = np.next;
+            p = self.n[p].next;
         }
         true
+    }
+
+    /// Whether `p` is still linked into its ring (`remove` leaves the removed
+    /// node pointing at neighbours that no longer point back).
+    fn in_ring(&self, p: usize) -> bool {
+        self.n[self.n[p].prev].next == p
+    }
+
+    /// The ring's grid, when it is long enough to need one.
+    fn grid(&self, start: usize) -> Option<Grid> {
+        let mut ring = vec![start as u32];
+        let mut p = self.n[start].next;
+        while p != start {
+            ring.push(p as u32);
+            p = self.n[p].next;
+        }
+        (ring.len() >= GRID_FROM).then(|| Grid::new(&self.n, &ring))
     }
 
     fn earcut_linked(&mut self, ear: Option<usize>, pass: u8) {
         let Some(mut ear) = ear else { return };
         let mut stop = ear;
+        let grid = if self.indexed { self.grid(ear) } else { None };
         while self.n[ear].prev != self.n[ear].next {
             let (prev, next) = (self.n[ear].prev, self.n[ear].next);
-            if self.is_ear(ear) {
+            if self.is_ear(ear, grid.as_ref()) {
                 self.out.push([self.n[prev].i, self.n[ear].i, self.n[next].i]);
                 self.remove(ear);
                 ear = self.n[next].next;
@@ -433,12 +539,16 @@ impl<'a> Ctx<'a> {
 /// outer ring, each `hole_starts[k]..hole_starts[k+1]` a hole ring (either
 /// winding). Returns triangles as indices into `pts`.
 pub fn earcut(pts: &[[f64; 2]], hole_starts: &[usize]) -> Vec<[usize; 3]> {
+    triangulate(pts, hole_starts, true)
+}
+
+fn triangulate(pts: &[[f64; 2]], hole_starts: &[usize], indexed: bool) -> Vec<[usize; 3]> {
     let mut out = Vec::new();
     let outer_len = hole_starts.first().copied().unwrap_or(pts.len());
     if outer_len < 3 {
         return out;
     }
-    let mut cx = Ctx { n: Vec::with_capacity(pts.len() * 2), out: &mut out };
+    let mut cx = Ctx { n: Vec::with_capacity(pts.len() * 2), out: &mut out, indexed };
     let Some(mut outer) = cx.linked_list(pts, 0, outer_len, true) else {
         return out;
     };
@@ -476,7 +586,7 @@ pub fn earcut(pts: &[[f64; 2]], hole_starts: &[usize]) -> Vec<[usize; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::earcut;
+    use super::{earcut, triangulate};
 
     fn tri_area(pts: &[[f64; 2]], t: &[usize; 3]) -> f64 {
         let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
@@ -492,6 +602,47 @@ mod tests {
         let tris = earcut(&pts, &[4]);
         let a: f64 = tris.iter().map(|t| tri_area(&pts, t)).sum();
         assert!((a - 84.0).abs() < 1e-9, "area {a}");
+    }
+
+    /// Outlines of every kind the kernel hands over: plates of round holes
+    /// (some touching or overlapping), slivers, repeated points, points on a
+    /// coarse lattice (many collinear), and self-crossing scribbles.
+    #[test]
+    fn looking_vertices_up_by_position_changes_no_triangle() {
+        let mut seed = 5u64;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let mut triangles = 0;
+        for case in 0..400 {
+            let mut pts: Vec<[f64; 2]> = Vec::new();
+            let mut starts = vec![];
+            let n = 70 + (rnd() * 200.0) as usize;
+            let stretch = if case % 5 == 0 { 1e-4 } else { 1.0 };
+            for s in 0..n {
+                let t = std::f64::consts::TAU * s as f64 / n as f64;
+                let r = if case % 4 == 3 { 100.0 * rnd() } else { 60.0 + 40.0 * rnd() };
+                pts.push([r * t.cos(), r * t.sin() * stretch]);
+            }
+            for _ in 0..(rnd() * 12.0) as usize {
+                starts.push(pts.len());
+                let (cx, cy, r) = (60.0 * rnd() - 30.0, 60.0 * rnd() - 30.0, 1.0 + 6.0 * rnd());
+                for s in 0..24 {
+                    let t = std::f64::consts::TAU * s as f64 / 24.0;
+                    pts.push([cx + r * t.cos(), (cy + r * t.sin()) * stretch]);
+                }
+            }
+            if case % 3 == 1 {
+                for p in &mut pts {
+                    *p = [p[0].round(), p[1].round()];
+                }
+            }
+            let scanned = triangulate(&pts, &starts, false);
+            assert_eq!(earcut(&pts, &starts), scanned, "case {case}");
+            triangles += scanned.len();
+        }
+        assert!(triangles > 50_000, "{triangles}");
     }
 
     #[test]

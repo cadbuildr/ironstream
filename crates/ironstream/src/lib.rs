@@ -130,6 +130,8 @@ pub mod ch_fi_ds_list_of_stripe;
 pub mod ch_fi_ds_regularities;
 pub mod expr_square_root;
 pub mod expr_unary_minus;
+pub mod edge_table;
+pub mod fasthash;
 pub mod fsd_base64;
 pub mod gp_vec2f;
 pub mod gp_vec3f;
