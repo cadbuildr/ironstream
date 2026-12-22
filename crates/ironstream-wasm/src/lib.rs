@@ -251,16 +251,36 @@ impl Kernel {
         Ok(())
     }
 
-    pub fn compile(&mut self, dag_json: &str) -> Result<JsValue, JsValue> {
-        use js_sys::{Array, Float32Array, Float64Array, Object, Reflect, Uint32Array};
+    /// `on_batch`, when given, is called during the compile with the parts
+    /// finished since the last call:
+    /// `{ meshes: [{ key, positions, indices, volume, reused, topology }],
+    ///    instances: [...] }`, the shapes of the result's own (`topology` as
+    /// `mesh_topology` returns it; absent on a `reused` mesh). Batches come at
+    /// least `interval_ms` apart (default 250), counted from the start of the
+    /// compile, so a quick compile has none. The parts after the last batch
+    /// only come with the result, which always lists every mesh and instance;
+    /// a mesh that was in a batch is `reused` there. The order of the
+    /// instances is the same in both. The kernel is busy during the call: it
+    /// must not be called back. A callback that throws gets no more batches, and
+    /// the result sends the meshes of that batch again.
+    pub fn compile(
+        &mut self,
+        dag_json: &str,
+        on_batch: Option<js_sys::Function>,
+        interval_ms: Option<f64>,
+    ) -> Result<JsValue, JsValue> {
+        use js_sys::{Array, Object};
+        let mut batches = on_batch.map(|f| Batches::new(f, interval_ms.unwrap_or(250.0)));
         let input = ironstream_dag::dag::CompilerInputDag::from_json(dag_json).map_err(js_err)?;
-        let result = self.compiler.compile(&input);
-        let set = |o: &Object, k: &str, v: &JsValue| {
-            Reflect::set(o, &JsValue::from_str(k), v).map(|_| ())
-        };
-        let identity = [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-        ];
+        let sent = &self.sent;
+        let result = self.compiler.compile_with(&input, &mut |progress| {
+            if let Some(b) = batches.as_mut() {
+                b.offer(&progress, sent);
+            }
+        });
+        if let Some(b) = batches {
+            self.sent.extend(b.sent);
+        }
         let meshes = Array::new();
         let instances = Array::new();
         let mut emitted: std::collections::HashSet<String> = Default::default();
@@ -270,35 +290,15 @@ impl Kernel {
             let local = part
                 .instance
                 .as_ref()
-                .and_then(|i| self.compiler.part_local(&i.key).map(|s| (i, s)));
-            let (key, solid, transform) = match local {
-                Some((i, s)) => (i.key.clone(), s, column_major(&i.placement)),
-                None => (
-                    format!("w{:032x}", mesh_hash(part.solid.mesh())),
-                    &part.solid,
-                    identity.to_vec(),
-                ),
-            };
-            self.mesh_parts.entry(key.clone()).or_insert(part_index);
-            if emitted.insert(key.clone()) {
-                let o = Object::new();
-                set(&o, "key", &JsValue::from_str(&key))?;
-                set(&o, "volume", &JsValue::from_f64(solid.volume()))?;
-                let reused = self.sent.contains(&key);
-                set(&o, "reused", &JsValue::from_bool(reused))?;
-                if !reused {
-                    let (p, ix) = mesh_arrays(solid.mesh());
-                    set(&o, "positions", &Float32Array::from(&p[..]).into())?;
-                    set(&o, "indices", &Uint32Array::from(&ix[..]).into())?;
-                }
-                meshes.push(&o);
+                .and_then(|i| self.compiler.part_local(&i.key));
+            let placed = placed_mesh(part, local);
+            self.mesh_parts
+                .entry(placed.key.clone())
+                .or_insert(part_index);
+            if emitted.insert(placed.key.clone()) {
+                meshes.push(&mesh_js(&placed, self.sent.contains(&placed.key))?.into());
             }
-            let o = Object::new();
-            set(&o, "name", &JsValue::from_str(&part.name))?;
-            set(&o, "node_id", &JsValue::from_str(&part.node_id))?;
-            set(&o, "mesh_key", &JsValue::from_str(&key))?;
-            set(&o, "transform", &Float64Array::from(&transform[..]).into())?;
-            instances.push(&o);
+            instances.push(&instance_js(part, &placed)?.into());
         }
         self.sent = emitted;
         let out = Object::new();
@@ -476,7 +476,6 @@ impl Kernel {
     ///    edgeOffsets: Uint32Array (edge i is points [o[i], o[i+1])),
     ///    edgeFaces: Uint32Array (the two faces of each edge; 0xffffffff = none) }`.
     pub fn mesh_topology(&self, key: &str) -> Result<JsValue, JsValue> {
-        use js_sys::{Float32Array, Object, Reflect, Uint32Array};
         let solid = match self.compiler.part_local(key) {
             Some(s) => s,
             None => {
@@ -491,25 +490,7 @@ impl Kernel {
                 &r.parts[i].solid
             }
         };
-        let topo = ironstream::face_topology::face_topology(solid);
-        let mut points: Vec<f32> = Vec::new();
-        let mut offsets: Vec<u32> = vec![0];
-        let mut faces: Vec<u32> = Vec::with_capacity(topo.edges.len() * 2);
-        for e in &topo.edges {
-            for p in &e.points {
-                points.extend([p.x as f32, p.y as f32, p.z as f32]);
-            }
-            offsets.push((points.len() / 3) as u32);
-            faces.extend(e.faces);
-        }
-        let out = Object::new();
-        let set = |k: &str, v: &JsValue| Reflect::set(&out, &JsValue::from_str(k), v).map(|_| ());
-        set("faceIds", &Uint32Array::from(&topo.tri_face[..]).into())?;
-        set("faceCount", &JsValue::from_f64(topo.face_count as f64))?;
-        set("edgePoints", &Float32Array::from(&points[..]).into())?;
-        set("edgeOffsets", &Uint32Array::from(&offsets[..]).into())?;
-        set("edgeFaces", &Uint32Array::from(&faces[..]).into())?;
-        Ok(out.into())
+        topology_js(solid)
     }
 
     /// The operation of Part `part_node_id` whose surface holds the world
@@ -624,6 +605,173 @@ fn construction_js(c: &ironstream_dag::construction::Construction) -> Result<JsV
     set(&out, "planes", &planes)?;
     set(&out, "sketches", &sketches)?;
     Ok(out.into())
+}
+
+/// Sets `o[k] = v`.
+fn set(o: &js_sys::Object, k: &str, v: &JsValue) -> Result<(), JsValue> {
+    js_sys::Reflect::set(o, &JsValue::from_str(k), v).map(|_| ())
+}
+
+/// A part as one mesh and its placement: the shared part-local mesh of an
+/// instanced part, or the part's own world mesh.
+struct PlacedMesh<'a> {
+    key: String,
+    solid: &'a ironstream::prelude::Solid,
+    transform: Vec<f64>,
+}
+
+fn placed_mesh<'a>(
+    part: &'a ironstream_dag::state::PartResult,
+    local: Option<&'a ironstream::prelude::Solid>,
+) -> PlacedMesh<'a> {
+    match (&part.instance, local) {
+        (Some(i), Some(solid)) => PlacedMesh {
+            key: i.key.clone(),
+            solid,
+            transform: column_major(&i.placement),
+        },
+        _ => PlacedMesh {
+            key: format!("w{:032x}", mesh_hash(part.solid.mesh())),
+            solid: &part.solid,
+            transform: column_major(&ironstream::gp::Trsf::identity()),
+        },
+    }
+}
+
+/// `{ key, volume, reused, positions?, indices? }`: no arrays when `reused`.
+fn mesh_js(placed: &PlacedMesh, reused: bool) -> Result<js_sys::Object, JsValue> {
+    use js_sys::{Float32Array, Object, Uint32Array};
+    let o = Object::new();
+    set(&o, "key", &JsValue::from_str(&placed.key))?;
+    set(&o, "volume", &JsValue::from_f64(placed.solid.volume()))?;
+    set(&o, "reused", &JsValue::from_bool(reused))?;
+    if !reused {
+        let (p, ix) = mesh_arrays(placed.solid.mesh());
+        set(&o, "positions", &Float32Array::from(&p[..]).into())?;
+        set(&o, "indices", &Uint32Array::from(&ix[..]).into())?;
+    }
+    Ok(o)
+}
+
+/// `{ name, node_id, mesh_key, transform }`.
+fn instance_js(
+    part: &ironstream_dag::state::PartResult,
+    placed: &PlacedMesh,
+) -> Result<js_sys::Object, JsValue> {
+    let o = js_sys::Object::new();
+    set(&o, "name", &JsValue::from_str(&part.name))?;
+    set(&o, "node_id", &JsValue::from_str(&part.node_id))?;
+    set(&o, "mesh_key", &JsValue::from_str(&placed.key))?;
+    set(
+        &o,
+        "transform",
+        &js_sys::Float64Array::from(&placed.transform[..]).into(),
+    )?;
+    Ok(o)
+}
+
+/// Faces and edges of a solid's mesh, as `Kernel::mesh_topology` returns them.
+fn topology_js(solid: &ironstream::prelude::Solid) -> Result<JsValue, JsValue> {
+    use js_sys::{Float32Array, Object, Uint32Array};
+    let topo = ironstream::face_topology::face_topology(solid);
+    let mut points: Vec<f32> = Vec::new();
+    let mut offsets: Vec<u32> = vec![0];
+    let mut faces: Vec<u32> = Vec::with_capacity(topo.edges.len() * 2);
+    for e in &topo.edges {
+        for p in &e.points {
+            points.extend([p.x as f32, p.y as f32, p.z as f32]);
+        }
+        offsets.push((points.len() / 3) as u32);
+        faces.extend(e.faces);
+    }
+    let out = Object::new();
+    set(
+        &out,
+        "faceIds",
+        &Uint32Array::from(&topo.tri_face[..]).into(),
+    )?;
+    set(
+        &out,
+        "faceCount",
+        &JsValue::from_f64(topo.face_count as f64),
+    )?;
+    set(&out, "edgePoints", &Float32Array::from(&points[..]).into())?;
+    set(&out, "edgeOffsets", &Uint32Array::from(&offsets[..]).into())?;
+    set(&out, "edgeFaces", &Uint32Array::from(&faces[..]).into())?;
+    Ok(out.into())
+}
+
+/// The parts of a running compile, handed to a callback a batch at a time
+/// (see `Kernel::compile`).
+struct Batches {
+    callback: js_sys::Function,
+    interval_ms: f64,
+    /// When the last batch went out (or the compile started).
+    last: f64,
+    /// How many parts went out, and the keys of their meshes.
+    parts: usize,
+    sent: std::collections::HashSet<String>,
+    /// The callback threw: no more batches.
+    stopped: bool,
+}
+
+impl Batches {
+    fn new(callback: js_sys::Function, interval_ms: f64) -> Self {
+        Self {
+            callback,
+            interval_ms,
+            last: js_sys::Date::now(),
+            parts: 0,
+            sent: Default::default(),
+            stopped: false,
+        }
+    }
+
+    /// Hands over the parts finished since the last batch, if one is due.
+    /// Nothing is copied before that. `held`: the mesh keys the caller has
+    /// from the compile before.
+    fn offer(
+        &mut self,
+        progress: &ironstream_dag::Progress,
+        held: &std::collections::HashSet<String>,
+    ) {
+        // (`abs`: a clock set back must not hold the batches up.)
+        if self.stopped || (js_sys::Date::now() - self.last).abs() < self.interval_ms {
+            return;
+        }
+        self.stopped = self.send(progress, held).is_err();
+        self.last = js_sys::Date::now();
+    }
+
+    fn send(
+        &mut self,
+        progress: &ironstream_dag::Progress,
+        held: &std::collections::HashSet<String>,
+    ) -> Result<(), JsValue> {
+        let meshes = js_sys::Array::new();
+        let instances = js_sys::Array::new();
+        let mut keys: std::collections::HashSet<String> = Default::default();
+        let done = progress.parts_done();
+        for (part, local) in (self.parts..done).filter_map(|i| progress.part(i)) {
+            let placed = placed_mesh(part, local);
+            if !self.sent.contains(&placed.key) && keys.insert(placed.key.clone()) {
+                let reused = held.contains(&placed.key);
+                let mesh = mesh_js(&placed, reused)?;
+                if !reused {
+                    set(&mesh, "topology", &topology_js(placed.solid)?)?;
+                }
+                meshes.push(&mesh.into());
+            }
+            instances.push(&instance_js(part, &placed)?.into());
+        }
+        let batch = js_sys::Object::new();
+        set(&batch, "meshes", &meshes)?;
+        set(&batch, "instances", &instances)?;
+        self.callback.call1(&JsValue::NULL, &batch)?;
+        self.sent.extend(keys);
+        self.parts = done;
+        Ok(())
+    }
 }
 
 /// Content fingerprint of a mesh (for parts that are not instanced).

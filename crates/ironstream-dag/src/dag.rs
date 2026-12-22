@@ -8,6 +8,7 @@
 //! adapters do.
 
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// One DAG node: a numeric type tag, literal params, and dependency edges.
@@ -55,50 +56,50 @@ impl CompilerInputDag {
     }
 
     pub fn type_name_of(&self, node: &DagNode, names: &HashMap<u32, String>) -> String {
-        names
-            .get(&node.type_id)
-            .cloned()
-            .unwrap_or_else(|| format!("<type {}>", node.type_id))
+        self.type_name(node, names).into_owned()
+    }
+
+    /// [`Self::type_name_of`] without a copy (a big DAG asks per node).
+    pub fn type_name<'a>(&self, node: &DagNode, names: &'a HashMap<u32, String>) -> Cow<'a, str> {
+        match names.get(&node.type_id) {
+            Some(name) => Cow::Borrowed(name),
+            None => Cow::Owned(format!("<type {}>", node.type_id)),
+        }
     }
 
     /// Dependency-first ordering (children before parents) via DFS post-order.
     /// Cycles are broken defensively (a node is emitted at most once).
-    pub fn topo_order(&self) -> Vec<String> {
-        let mut visited: HashSet<String> = HashSet::new();
-        let mut on_stack: HashSet<String> = HashSet::new();
-        let mut order: Vec<String> = Vec::new();
+    pub fn topo_order(&self) -> Vec<&str> {
+        let mut visited: HashSet<&str> = HashSet::with_capacity(self.dag.len());
+        let mut on_stack: HashSet<&str> = HashSet::new();
+        let mut order: Vec<&str> = Vec::with_capacity(self.dag.len());
 
         // Iterative post-order DFS to avoid recursion limits on big DAGs.
-        let mut roots: Vec<String> = vec![];
-        if self.dag.contains_key(&self.root_node_id) {
-            roots.push(self.root_node_id.clone());
-        }
-        // Include every node so disconnected params still get processed.
-        for id in self.dag.keys() {
-            roots.push(id.clone());
-        }
-
-        for root in roots {
-            if visited.contains(&root) {
+        // Every node is a root, so disconnected params still get processed.
+        let root = self.dag.get_key_value(&self.root_node_id);
+        let roots = root.into_iter().chain(&self.dag);
+        let mut stack: Vec<(&str, bool)> = Vec::new();
+        for (root, _) in roots {
+            if visited.contains(root.as_str()) {
                 continue;
             }
-            let mut stack: Vec<(String, bool)> = vec![(root, false)];
+            stack.push((root, false));
             while let Some((id, processed)) = stack.pop() {
                 if processed {
-                    on_stack.remove(&id);
-                    if visited.insert(id.clone()) {
+                    on_stack.remove(id);
+                    if visited.insert(id) {
                         order.push(id);
                     }
                     continue;
                 }
-                if visited.contains(&id) || on_stack.contains(&id) {
+                if visited.contains(id) || on_stack.contains(id) {
                     continue;
                 }
-                on_stack.insert(id.clone());
-                stack.push((id.clone(), true));
-                if let Some(node) = self.dag.get(&id) {
-                    for dep in dep_ids_all(&node.deps) {
-                        if !visited.contains(&dep) && !on_stack.contains(&dep) {
+                on_stack.insert(id);
+                stack.push((id, true));
+                if let Some(node) = self.dag.get(id) {
+                    for dep in each_dep(&node.deps) {
+                        if !visited.contains(dep) && !on_stack.contains(dep) {
                             stack.push((dep, false));
                         }
                     }
@@ -109,26 +110,28 @@ impl CompilerInputDag {
     }
 }
 
+/// The node ids one `deps` value points at: `"id"` or `["id", ...]`.
+pub fn ids_in(value: &serde_json::Value) -> impl Iterator<Item = &str> {
+    let (one, many) = match value {
+        serde_json::Value::Array(a) => (None, a.as_slice()),
+        v => (v.as_str(), [].as_slice()),
+    };
+    one.into_iter()
+        .chain(many.iter().filter_map(|v| v.as_str()))
+}
+
+/// Every node id a `deps` object points at, in field order.
+pub fn each_dep(deps: &serde_json::Value) -> impl Iterator<Item = &str> {
+    deps.as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+        .flat_map(ids_in)
+}
+
 /// Collect all dependency node-ids referenced by a `deps` JSON object
 /// (handles both `"k": "id"` and `"k": ["id", ...]` shapes).
 pub fn dep_ids_all(deps: &serde_json::Value) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Some(map) = deps.as_object() {
-        for v in map.values() {
-            match v {
-                serde_json::Value::String(s) => out.push(s.clone()),
-                serde_json::Value::Array(a) => {
-                    for e in a {
-                        if let Some(s) = e.as_str() {
-                            out.push(s.to_string());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    out
+    each_dep(deps).map(String::from).collect()
 }
 
 /// Single dependency id for `key`, if present and scalar (or first of array).

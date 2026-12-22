@@ -17,7 +17,7 @@
 //! are left out of the keys (each part still reports its own name; the viewer
 //! reads materials per part).
 
-use crate::dag::{dep_id, hash_value, CompilerInputDag};
+use crate::dag::{dep_id, each_dep, hash_value, ids_in, CompilerInputDag};
 use ironstream::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -81,7 +81,7 @@ impl KeyHash {
     }
 
     /// Dependency fields: name, then the keys of the nodes it points at.
-    fn children(&mut self, children: &[(String, Vec<Key>)]) {
+    fn children(&mut self, children: &[(&str, Vec<Key>)]) {
         self.count(children.len());
         for (field, keys) in children {
             self.text(field);
@@ -107,57 +107,65 @@ fn marker(what: &str, id: &str) -> Key {
     h.finish()
 }
 
-struct Hashing<'a> {
+/// Keys of the nodes that hash the same under every part: those that reach no
+/// frame (numbers, names, points) and no solid operation. They are most of a
+/// DAG, so each is hashed once instead of once per part.
+type PlainKeys<'a> = HashMap<&'a str, Key>;
+
+struct Hashing<'a, 'p> {
     input: &'a CompilerInputDag,
     names: &'a HashMap<u32, String>,
     /// The part frame replaced by a placeholder (None: hash absolute).
     part_frame: Option<&'a str>,
-    memo: HashMap<String, Key>,
+    memo: HashMap<&'a str, Key>,
+    plain: &'p mut PlainKeys<'a>,
     /// False once the sub-DAG reaches a frame that is not below the part frame.
     relative: bool,
-    closure: Vec<String>,
+    closure: Vec<&'a str>,
 }
 
-impl<'a> Hashing<'a> {
+impl<'a, 'p> Hashing<'a, 'p> {
     fn new(
         input: &'a CompilerInputDag,
         names: &'a HashMap<u32, String>,
         part_frame: Option<&'a str>,
+        plain: &'p mut PlainKeys<'a>,
     ) -> Self {
         Self {
             input,
             names,
             part_frame,
             memo: HashMap::new(),
+            plain,
             relative: true,
             closure: Vec::new(),
         }
     }
 
-    fn key(&mut self, id: &str) -> Key {
+    fn key(&mut self, id: &'a str) -> Key {
         if Some(id) == self.part_frame {
             return marker("<part-frame>", "");
         }
-        if let Some(k) = self.memo.get(id) {
+        if let Some(k) = self.plain.get(id).or_else(|| self.memo.get(id)) {
             return *k;
         }
         let Some(node) = self.input.node(id) else {
             return marker("<missing>", id);
         };
         // provisional entry: breaks (invalid) cycles
-        self.memo.insert(id.to_string(), marker("<cycle>", id));
-        self.closure.push(id.to_string());
-        let tn = self.input.type_name_of(node, self.names);
-        if APPEARANCE.contains(&tn.as_str()) {
+        self.memo.insert(id, marker("<cycle>", id));
+        self.closure.push(id);
+        let tn = self.input.type_name(node, self.names);
+        if APPEARANCE.contains(&tn.as_ref()) {
             let k = marker("<appearance>", "");
-            self.memo.insert(id.to_string(), k);
+            self.memo.insert(id, k);
             return k;
         }
         if tn == "Frame" && dep_id(&node.deps, "top_frame").is_none() {
             self.relative = false;
         }
-        let labelled = LABELLED.contains(&tn.as_str());
-        let mut children: Vec<(String, Vec<Key>)> = Vec::new();
+        let labelled = LABELLED.contains(&tn.as_ref());
+        let mut children: Vec<(&str, Vec<Key>)> = Vec::new();
         if let Some(obj) = node.deps.as_object() {
             let mut ks: Vec<&String> = obj.keys().collect();
             ks.sort();
@@ -165,16 +173,11 @@ impl<'a> Hashing<'a> {
                 if labelled && LABEL_DEPS.contains(&k.as_str()) {
                     continue;
                 }
-                let ids: Vec<String> = match &obj[k] {
-                    serde_json::Value::String(s) => vec![s.clone()],
-                    serde_json::Value::Array(a) => a
-                        .iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect(),
-                    _ => continue,
-                };
-                let keys = ids.iter().map(|d| self.key(d)).collect();
-                children.push((k.clone(), keys));
+                if !(obj[k].is_string() || obj[k].is_array()) {
+                    continue;
+                }
+                let keys = ids_in(&obj[k]).map(|d| self.key(d)).collect();
+                children.push((k, keys));
             }
         }
         let mut h = KeyHash::new("node");
@@ -182,7 +185,13 @@ impl<'a> Hashing<'a> {
         hash_value(&node.params, &mut h.0);
         h.children(&children);
         let k = h.finish();
-        self.memo.insert(id.to_string(), k);
+        if tn != "Frame"
+            && !SOLID_OPS.contains(&tn.as_ref())
+            && each_dep(&node.deps).all(|d| self.plain.contains_key(d))
+        {
+            self.plain.insert(id, k);
+        }
+        self.memo.insert(id, k);
         k
     }
 }
@@ -207,37 +216,39 @@ pub struct Plan {
 
 /// `cached` says whether the part-local solid of a part key is at hand (held
 /// from an earlier compile, or fetched now from a cache that outlives the
-/// process). It is asked at most once per key that is not.
+/// process). It is asked at most once per key that is not. `order` is
+/// `input.topo_order()`.
 pub fn plan(
     input: &CompilerInputDag,
+    order: &[&str],
     names: &HashMap<u32, String>,
     cached: &mut dyn FnMut(Key) -> bool,
 ) -> Plan {
     let mut plan = Plan::default();
-    let order = input.topo_order();
 
     // absolute keys for the operation cache
-    let mut abs = Hashing::new(input, names, None);
-    for id in &order {
+    let mut plain = PlainKeys::default();
+    let mut abs = Hashing::new(input, names, None, &mut plain);
+    for &id in order {
         let Some(node) = input.node(id) else { continue };
-        if SOLID_OPS.contains(&input.type_name_of(node, names).as_str()) {
+        if SOLID_OPS.contains(&input.type_name(node, names).as_ref()) {
             let k = abs.key(id);
-            plan.op_keys.insert(id.clone(), k);
+            plan.op_keys.insert(id.to_string(), k);
         }
     }
 
     let mut first_built: HashSet<Key> = HashSet::new();
-    let mut keep: HashSet<String> = HashSet::new();
-    let mut reused: HashSet<String> = HashSet::new();
-    for id in &order {
+    let mut keep: HashSet<&str> = HashSet::new();
+    let mut reused: HashSet<&str> = HashSet::new();
+    for &id in order {
         let Some(node) = input.node(id) else { continue };
-        let tn = input.type_name_of(node, names);
+        let tn = input.type_name(node, names);
         if tn != "Part" && tn != "PartRoot" {
             continue;
         }
-        let frame = dep_id(&node.deps, "frame");
-        let mut h = Hashing::new(input, names, frame.as_deref());
-        let mut children: Vec<(String, Vec<Key>)> = Vec::new();
+        let frame = node.deps.get("frame").and_then(|v| ids_in(v).next());
+        let mut h = Hashing::new(input, names, frame, &mut plain);
+        let mut children: Vec<(&str, Vec<Key>)> = Vec::new();
         if let Some(obj) = node.deps.as_object() {
             let mut ks: Vec<&String> = obj.keys().collect();
             ks.sort();
@@ -245,16 +256,11 @@ pub fn plan(
                 if k == "name" || k == "frame" {
                     continue;
                 }
-                let ids: Vec<String> = match &obj[k] {
-                    serde_json::Value::String(s) => vec![s.clone()],
-                    serde_json::Value::Array(a) => a
-                        .iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect(),
-                    _ => continue,
-                };
-                let keys = ids.iter().map(|d| h.key(d)).collect();
-                children.push((k.clone(), keys));
+                if !(obj[k].is_string() || obj[k].is_array()) {
+                    continue;
+                }
+                let keys = ids_in(&obj[k]).map(|d| h.key(d)).collect();
+                children.push((k, keys));
             }
         }
         let mut kh = KeyHash::new("part");
@@ -275,18 +281,18 @@ pub fn plan(
             _ => keep.extend(h.closure),
         }
         if let Some(r) = role {
-            plan.roles.insert(id.clone(), r);
+            plan.roles.insert(id.to_string(), r);
         }
     }
     for id in reused {
-        if keep.contains(&id) {
+        if keep.contains(id) {
             continue;
         }
-        let Some(node) = input.node(&id) else {
+        let Some(node) = input.node(id) else {
             continue;
         };
-        if SOLID_OPS.contains(&input.type_name_of(node, names).as_str()) {
-            plan.skip.insert(id);
+        if SOLID_OPS.contains(&input.type_name(node, names).as_ref()) {
+            plan.skip.insert(id.to_string());
         }
     }
     plan
