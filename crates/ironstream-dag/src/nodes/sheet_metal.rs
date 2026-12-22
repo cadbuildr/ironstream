@@ -17,6 +17,7 @@
 
 use super::edits::part_trsf;
 use super::geom_helpers::resolve_shape_loop;
+use super::sm_flat::{bend_line, outline_to_bends, BendLine};
 use crate::dag::{dep_id, dep_ids, DagNode};
 use crate::features;
 use crate::state::{Curve2, OpResult, OpShape, State};
@@ -176,6 +177,32 @@ impl SmBody {
             .or_else(|| self.flanges.first())
             .ok_or_else(|| "sheet-metal body has no flange".to_string())
     }
+    /// The outline of `f` in the flat pattern: cut back to the tangent of every
+    /// bend made on its edges.
+    fn flat_outlines(&self, f: &Flange) -> Vec<Vec<P2>> {
+        let lines: Vec<BendLine> = self
+            .bends
+            .iter()
+            .filter(|b| b.parent == f.id)
+            .map(|b| parent_bend_line(f, b))
+            .collect();
+        outline_to_bends(&f.outline, &lines)
+    }
+}
+
+/// Where `bend` meets `parent`, the flange it was made on.
+fn parent_bend_line(parent: &Flange, bend: &Bend) -> BendLine {
+    let e0 = bend.edge_origin;
+    let edge = [
+        parent.to_local(e0),
+        parent.to_local(e0 + bend.edge_dir * bend.edge_len),
+    ];
+    bend_line(
+        material_side(&parent.outline, edge[0], edge[1]),
+        centroid2(&parent.outline),
+        edge,
+        parent.to_local(bend.axis_origin),
+    )
 }
 
 /// An `EdgeRef` node: a sketch line, a side of a flange, or an edge finder.
@@ -1096,18 +1123,6 @@ fn align(
     Some(Place { m, t })
 }
 
-fn interior_probe(poly: &[P2], seg: [P2; 2]) -> Option<P2> {
-    let side = material_side(poly, seg[0], seg[1]);
-    if side == 0 {
-        return centroid2(poly);
-    }
-    let [a, b] = seg;
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-    let s = side as f64;
-    let n = [-(b[1] - a[1]) / len * s, (b[0] - a[0]) / len * s];
-    Some([(a[0] + b[0]) / 2.0 + n[0], (a[1] + b[1]) / 2.0 + n[1]])
-}
-
 /// replicad's pickFixedFlange: the flange one of whose faces lies on the plane.
 fn fixed_flange(state: &State, body: &SmBody, plane: Option<String>) -> R<String> {
     let Some(plane) = plane else {
@@ -1168,8 +1183,9 @@ fn area2(p: &[P2]) -> f64 {
 }
 
 /// replicad's Unfold: lay every flange out flat around the fixed one, each
-/// bend developed as a strip of its neutral-fibre length, and extrude the
-/// union by the thickness on the fixed flange's plane.
+/// bend developed as a strip of its neutral-fibre length between the two bend
+/// tangents, and extrude the union by the thickness on the fixed flange's
+/// plane.
 fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
     let mut body = parent_body(state, node)?;
     if let Some(rulings) = body.loft.clone() {
@@ -1187,26 +1203,29 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
         .clone();
     let mut layouts: Vec<Vec<P2>> = Vec::new();
     let mut holes: Vec<Vec<P2>> = Vec::new();
-    let mut placed_at: HashMap<String, (Place, Vec<P2>)> = HashMap::new();
+    let mut placed_at: HashMap<String, Place> = HashMap::new();
     // The DXF view of the same layout: outlines (ids as replicad's) and bend lines.
     let mut outline_ids: Vec<String> = Vec::new();
     let mut hole_ids: Vec<String> = Vec::new();
     let mut bend_lines: Vec<FlatBendLine> = Vec::new();
-    let mut place_flange =
-        |f: &Flange,
-         p: Place,
-         layouts: &mut Vec<Vec<P2>>,
-         outline_ids: &mut Vec<String>,
-         placed_at: &mut HashMap<String, (Place, Vec<P2>)>| {
-            let flat: Vec<P2> = f.outline.iter().map(|q| p.at(*q)).collect();
-            layouts.push(flat.clone());
-            outline_ids.push(f.id.clone());
-            for c in &f.cutouts {
-                holes.push(c.iter().map(|q| p.at(*q)).collect());
-                hole_ids.push(f.id.clone());
-            }
-            placed_at.insert(f.id.clone(), (p, flat));
-        };
+    let mut place_flange = |f: &Flange,
+                            p: Place,
+                            layouts: &mut Vec<Vec<P2>>,
+                            outline_ids: &mut Vec<String>,
+                            placed_at: &mut HashMap<String, Place>| {
+        for (i, poly) in source.flat_outlines(f).iter().enumerate() {
+            layouts.push(poly.iter().map(|q| p.at(*q)).collect());
+            outline_ids.push(match i {
+                0 => f.id.clone(),
+                _ => format!("{}-part-{}", f.id, i + 1),
+            });
+        }
+        for c in &f.cutouts {
+            holes.push(c.iter().map(|q| p.at(*q)).collect());
+            hole_ids.push(f.id.clone());
+        }
+        placed_at.insert(f.id.clone(), p);
+    };
     place_flange(
         &fixed,
         Place::IDENTITY,
@@ -1216,7 +1235,7 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
     );
     let mut queue = VecDeque::from([fixed_id.clone()]);
     while let Some(id) = queue.pop_front() {
-        let (known_place, known_poly) = placed_at.get(&id).cloned().unwrap();
+        let known_place = placed_at[&id];
         for bend in body
             .bends
             .iter()
@@ -1232,21 +1251,21 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
                 continue;
             }
             let arc = (bend.radius + bend.k_factor * t) * bend.angle.abs();
-            let e0 = bend.edge_origin;
-            let e1 = e0 + bend.edge_dir * bend.edge_len;
-            let fold_parent = [parent.to_local(e0), parent.to_local(e1)];
+            // The strip starts at the bend tangent, not at the parent's edge.
+            let line = parent_bend_line(parent, bend);
             let fold_child = [[0.0, -arc], [bend.edge_len, -arc]];
-            let (src_fold, dst_local) = if known_is_parent {
-                (fold_child, fold_parent)
+            let inside_child = centroid2(&child.outline);
+            let (src_fold, src_inside, dst_local, dst_inside) = if known_is_parent {
+                (fold_child, inside_child, line.fold, Some(line.inside))
             } else {
-                (fold_parent, fold_child)
+                (line.fold, Some(line.inside), fold_child, inside_child)
             };
             let dst = [known_place.at(dst_local[0]), known_place.at(dst_local[1])];
             let Some(p) = align(
                 src_fold,
                 dst,
-                centroid2(&other.outline),
-                interior_probe(&known_poly, dst),
+                src_inside,
+                dst_inside.map(|q| known_place.at(q)),
             ) else {
                 continue;
             };
@@ -1294,7 +1313,7 @@ fn unfold(state: &State, node: &DagNode) -> R<SmBody> {
     body.flat = Some(Box::new(Flat {
         source,
         fixed: fixed_id,
-        places: placed_at.into_iter().map(|(k, v)| (k, v.0)).collect(),
+        places: placed_at,
         pattern: FlatPattern {
             outlines,
             bend_lines,
@@ -2564,13 +2583,14 @@ fn plate(m: &Trsf, poly: &[P2], t: f64) -> Solid {
 fn bend_sector(m: &Trsf, bend: &Bend, parent: &Flange, t: f64) -> Solid {
     let a = bend.axis_origin;
     let d = bend.edge_dir.normalized();
-    let perp = |v: Pnt| v - d * v.dot(d);
     let e0 = bend.edge_origin;
-    let v0 = perp(e0 - a).normalized();
-    let c = centroid2(&parent.outline).unwrap_or([0.0, 0.0]);
-    let pc = parent.to_world(c);
-    let mut w = perp(e0 - pc);
-    w = (w - v0 * w.dot(v0)).normalized();
+    // The sweep starts at the bend tangent, where the sheet lies straight above
+    // or below the axis, and leaves the parent across its edge.
+    let z = parent.normal();
+    let axis_height = (a - parent.origin).dot(z);
+    let v0 = if axis_height > t / 2.0 { -z } else { z };
+    let inward = parent_bend_line(parent, bend).inward;
+    let w = -(parent.x * inward[0] + parent.y * inward[1]);
     let s0 = (e0 - a).dot(d);
     let s1 = s0 + bend.edge_len * bend.edge_dir.normalized().dot(d);
     let big_a = m.apply_point(a);
@@ -2701,10 +2721,16 @@ fn fold(state: &State, node: &DagNode) -> R<SmBody> {
     let mut parts: Vec<Solid> = Vec::new();
     for f in &source.flanges {
         let Some(m) = pose.get(&f.id) else { continue };
-        let mut solid = plate(m, &f.outline, t);
-        if solid.is_empty() {
+        let plates: Vec<Solid> = source
+            .flat_outlines(f)
+            .iter()
+            .map(|p| plate(m, p, t))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if plates.is_empty() {
             continue;
         }
+        let mut solid = fuse_all(&plates);
         for c in f.cutouts.iter().filter(|c| c.len() >= 3) {
             let below = mul(m, &Trsf::translation(Pnt::new(0.0, 0.0, -t)));
             let tool = plate(&below, c, 3.0 * t);
