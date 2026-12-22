@@ -41,7 +41,10 @@ fn build(name: &'static str, expected: f64) {
     let v = r.parts[0].solid.volume();
     // The 64-gon sections take off 0.16%.
     let off = (v - expected) / expected;
-    assert!(off.abs() < 0.005, "{name}: volume {v:.0}, expected {expected:.0}");
+    assert!(
+        off.abs() < 0.005,
+        "{name}: volume {v:.0}, expected {expected:.0}"
+    );
 }
 
 /// The smallest case that needs the rule: five bars and one bore.
