@@ -141,7 +141,7 @@ impl Plate {
         let mut d = Dag::default();
         let s = self.scale;
         let origin = d.frame(None, [0.0; 3]);
-        let mut shapes = Vec::new();
+        let (mut sketches, mut shapes) = (Vec::new(), Vec::new());
         for i in 0..STATIONS {
             let z = 250.0 * i as f64;
             let bent = (z - self.bend_from).max(0.0) / 1000.0;
@@ -152,13 +152,15 @@ impl Plate {
                 pts.push([pts[1][0] + 60.0, pts[1][1]]);
             }
             let pts: Vec<[f64; 2]> = pts.iter().map(|p| p.map(|c| c * s)).collect();
-            shapes.push(d.polyline(&origin, z * s, &pts, false).1);
+            let (sketch, shape) = d.polyline(&origin, z * s, &pts, false);
+            sketches.push(sketch);
+            shapes.push(shape);
         }
         let (ruled, no, yes) = (d.flag(self.ruled), d.flag(false), d.flag(true));
         let loft = d.node(
             "SurfaceLoft",
             json!({"guides": []}),
-            json!({"shapes": shapes, "ruled": ruled, "closed": no}),
+            json!({"shapes": shapes, "sketchs": sketches, "ruled": ruled, "closed": no}),
         );
         let t = d.num(-8.0 * s);
         let mut ops = vec![d.node(
@@ -274,9 +276,20 @@ fn a_corner_in_the_section_keeps_its_faces_apart() {
     }
     .solid();
     let (_, faces, edges) = counts(&s);
-    // two sides of two flanges, two long edges, two ends
-    assert_eq!((faces, edges), (8, 18));
+    // Two sides of two flanges, two long edges, one flat end, and the end in
+    // the bow, whose two walls (one per flange) are not in one plane.
+    assert_eq!((faces, edges), (9, 19));
     assert_eq!(bad_edges(s.mesh()), 0);
+    // Both flanges are 8 mm thick up to the mitre at their corner.
+    let flat = Plate {
+        angle_bar: true,
+        bend_from: 1e9,
+        ..PLATE
+    }
+    .solid();
+    let want = (80.0 * 8.0 + 68.0 * 8.0) * 10_000.0;
+    let v = flat.volume();
+    assert!((v - want).abs() < 1e-6 * want, "{v}");
 }
 
 #[test]

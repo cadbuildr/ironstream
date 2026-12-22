@@ -1573,6 +1573,10 @@ pub fn lumps(solid: &Solid) -> Vec<Solid> {
 // Sheets
 // ===================================================================
 
+/// The farthest a crease vertex goes when a sheet is thickened, in
+/// thicknesses (a fold sharper than about 29 degrees is cut short).
+const MAX_MITRE: f64 = 4.0;
+
 /// Thicken an open sheet: its vertices moved `a` and `b` along their normals
 /// (a < b) bound the solid, joined by walls along the sheet's open edges.
 pub fn thicken_sheet(sheet: &TriMesh, a: f64, b: f64) -> Solid {
@@ -1592,6 +1596,7 @@ pub fn thicken_faces(sheet: &TriMesh, faces: Option<&[u32]>, a: f64, b: f64) -> 
         None => (sheet.welded(1e-7 * scale), None),
     };
     let mut vn = vec![Pnt::new(0.0, 0.0, 0.0); m.verts.len()];
+    let mut angles = vec![0.0; m.verts.len()];
     for tr in &m.tris {
         let (p0, p1, p2) = (m.verts[tr[0]], m.verts[tr[1]], m.verts[tr[2]]);
         // angle-weighted vertex normals keep creases square
@@ -1604,9 +1609,16 @@ pub fn thicken_faces(sheet: &TriMesh, faces: Option<&[u32]>, a: f64, b: f64) -> 
             );
             let ang = unit(u - o).dot(unit(w - o)).clamp(-1.0, 1.0).acos();
             vn[vi] = vn[vi] + n * ang;
+            angles[vi] += ang;
         }
     }
-    let vn: Vec<Pnt> = vn.into_iter().map(unit).collect();
+    // At a crease the vertex goes to the mitre, farther than the thickness:
+    // the faces on both sides stay `a..b` thick along their whole width.
+    let vn: Vec<Pnt> = vn
+        .into_iter()
+        .zip(angles)
+        .map(|(n, ang)| unit(n) * (ang / n.norm()).max(1.0).min(MAX_MITRE))
+        .collect();
     let lo: Vec<Pnt> = m.verts.iter().zip(&vn).map(|(v, n)| *v + *n * a).collect();
     let hi: Vec<Pnt> = m.verts.iter().zip(&vn).map(|(v, n)| *v + *n * b).collect();
     let mut out = TriMesh::new();
@@ -1644,8 +1656,6 @@ pub fn thicken_faces(sheet: &TriMesh, faces: Option<&[u32]>, a: f64, b: f64) -> 
 
 /// `TriMesh::welded`, keeping the face of each triangle that is left.
 fn welded_faces(sheet: &TriMesh, faces: &[u32], tol: f64) -> (TriMesh, Vec<u32>) {
-    // one triangle at a time would lose the shared vertices: weld the
-    // vertices alone (no triangle to drop), then the triangles here
     let key = |p: Pnt| [p.x, p.y, p.z].map(|x| (x / tol).round() as i64);
     let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
     let mut m = TriMesh::new();
