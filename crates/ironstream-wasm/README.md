@@ -23,6 +23,13 @@ with a 1-unit margin). `Kernel.setMeshOptions({ tolerance, angularTolerance })`
 tessellates the way OCCT's mesher reads those numbers
 (`MeshParams::from_tolerances`); `setMeshOptions()` restores the default.
 
+`Kernel.compile(dagJson, onBatch?, intervalMs?)` can hand parts over while the design
+still builds: `onBatch({ meshes, instances })` gets the parts finished since the last
+call, in result order, at most every `intervalMs` (default 250). A batch's meshes carry
+their `topology` (what `mesh_topology` returns), because the kernel must not be called
+from inside the callback. The result is complete either way; a mesh a batch already
+carried is `reused` there, without its arrays. Without `onBatch` nothing changes.
+
 Other viewer operations beyond meshing:
 
 - `export_dxf(partNodeId): string | undefined`: the sheet-metal flat pattern of a part of

@@ -52,6 +52,39 @@ pub struct CompileResult {
     pub construction: construction::Construction,
 }
 
+/// The parts a running compile has finished so far, in the order of
+/// `CompileResult::parts` (see [`Compiler::compile_with`]).
+pub struct Progress<'a> {
+    state: &'a State,
+}
+
+impl<'a> Progress<'a> {
+    /// How many parts are finished.
+    pub fn parts_done(&self) -> usize {
+        self.state.part_order.len()
+    }
+
+    /// Finished part `i`, as it will be in the result, and the part-local
+    /// solid of its `instance` (what [`Compiler::part_local`] returns after
+    /// the compile).
+    pub fn part(
+        &self,
+        i: usize,
+    ) -> Option<(&'a PartResult, Option<&'a ironstream::prelude::Solid>)> {
+        let id = self.state.part_order.get(i)?;
+        let part = self.state.parts.get(id)?;
+        let local = match self.state.plan.roles.get(id) {
+            Some(instance::Role::Build(key) | instance::Role::Reuse(key))
+                if part.instance.is_some() =>
+            {
+                self.state.part_cache.get(key)
+            }
+            _ => None,
+        };
+        Some((part, local))
+    }
+}
+
 /// A compiler that keeps its part and operation caches between compiles, so
 /// re-compiling after a parameter edit only rebuilds what the edit changed.
 /// Entries the latest compile did not use are dropped, so memory follows the
@@ -122,12 +155,23 @@ impl Compiler {
     }
 
     pub fn compile(&mut self, input: &dag::CompilerInputDag) -> CompileResult {
+        self.compile_with(input, &mut |_| {})
+    }
+
+    /// [`Compiler::compile`], calling `on_part` each time a part is finished,
+    /// with all the parts finished so far. The result is the same as without
+    /// the callback.
+    pub fn compile_with(
+        &mut self,
+        input: &dag::CompilerInputDag,
+        on_part: &mut dyn FnMut(Progress),
+    ) -> CompileResult {
         let mut state = State::new();
         state.mesh_params = self.mesh_params;
         state.part_cache = std::mem::take(&mut self.part_cache);
         state.op_cache = std::mem::take(&mut self.op_cache);
         state.flat_cache = std::mem::take(&mut self.flat_cache);
-        nodes::compile(input, &mut state);
+        nodes::compile_with(input, &mut state, on_part);
 
         // Keep what this compile and the one before used: an edit and its
         // undo both stay cached, while memory still follows the model.

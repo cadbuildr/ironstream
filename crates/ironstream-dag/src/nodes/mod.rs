@@ -2957,6 +2957,15 @@ pub(crate) fn apply_run(mut body: Solid, mut ops: Vec<OpResult>, mp: MeshParams)
 
 /// Compile a whole DAG into the accumulated [`State`].
 pub fn compile(input: &CompilerInputDag, state: &mut State) {
+    compile_with(input, state, &mut |_| {})
+}
+
+/// [`compile`], calling `on_part` each time the walk finishes a part.
+pub fn compile_with(
+    input: &CompilerInputDag,
+    state: &mut State,
+    on_part: &mut dyn FnMut(crate::Progress),
+) {
     let names = input.type_names();
     // owner part frame of every node reachable from a part's operations
     for id in input.topo_order() {
@@ -3045,7 +3054,11 @@ pub fn compile(input: &CompilerInputDag, state: &mut State) {
             }
             continue;
         }
+        let done = state.part_order.len();
         dispatch(state, &type_name, &id, node);
+        if state.part_order.len() > done {
+            on_part(crate::Progress { state });
+        }
     }
 }
 
