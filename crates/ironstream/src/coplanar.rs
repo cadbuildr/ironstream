@@ -8,9 +8,9 @@
 //! the group (so no crack can open), and re-triangulates the region with
 //! earcut. Groups that cannot be re-triangulated exactly keep their triangles.
 
+use crate::edge_table::{ends, EdgeTable};
 use crate::gp::Pnt;
 use crate::mesh::TriMesh;
-use std::collections::HashMap;
 
 fn find(p: &mut [usize], mut x: usize) -> usize {
     while p[x] != x {
@@ -42,20 +42,11 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
             planes.push(Some((n, n.dot(a), area2)));
         }
     }
-    // edge -> triangles
-    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    for (ti, t) in m.tris.iter().enumerate() {
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            edge_tris.entry((a.min(b), a.max(b))).or_default().push(ti);
-        }
-    }
+    let edges = EdgeTable::new(&m.tris, m.verts.len());
     let mut parent: Vec<usize> = (0..nt).collect();
-    for tris in edge_tris.values() {
-        if tris.len() != 2 {
-            continue;
-        }
-        let (i, j) = (tris[0], tris[1]);
+    for hs in edges.iter() {
+        let &[h0, h1] = hs else { continue };
+        let (i, j) = (h0 as usize / 3, h1 as usize / 3);
         if let (Some((ni, di, _)), Some((nj, dj, _))) = (planes[i], planes[j]) {
             if ni.dot(nj) > 1.0 - 1e-10 && (di - dj).abs() < d_tol {
                 let (ri, rj) = (find(&mut parent, i), find(&mut parent, j));
@@ -65,18 +56,18 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
             }
         }
     }
-    // Groups in order of their first triangle: iterating a HashMap here made
+    // Groups in order of their first triangle: iterating a hash map here made
     // the output triangle order (and so every later BSP split) vary from run
     // to run, giving different meshes for the same input.
-    let mut group_of: HashMap<usize, usize> = HashMap::new();
+    let mut group_of = vec![usize::MAX; nt];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for i in 0..nt {
         let r = find(&mut parent, i);
-        let gi = *group_of.entry(r).or_insert_with(|| {
+        if group_of[r] == usize::MAX {
+            group_of[r] = groups.len();
             groups.push(Vec::new());
-            groups.len() - 1
-        });
-        groups[gi].push(i);
+        }
+        groups[group_of[r]].push(i);
     }
     // vertex -> number of triangles using it
     let mut vuse = vec![0usize; m.verts.len()];
@@ -116,10 +107,24 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
             tri_group[ti] = gi;
         }
     }
-    let mut edge_tri: HashMap<(usize, usize), usize> = HashMap::new();
-    for (ti, t) in m.tris.iter().enumerate() {
-        for k in 0..3 {
-            edge_tri.insert((t[k], t[(k + 1) % 3]), ti);
+    // Per half-edge, among the triangles on its edge: does the last one that
+    // runs the other way lie in the same group (`inner`), does any (`paired`),
+    // does another of the same group run the same way (`doubled`)?
+    let mut flags = vec![HalfEdge::default(); nt * 3];
+    for hs in edges.iter() {
+        for &h in hs {
+            let from = ends(&m.tris, h).0;
+            let group = tri_group[h as usize / 3];
+            let f = &mut flags[h as usize];
+            for &o in hs {
+                let same_group = tri_group[o as usize / 3] == group;
+                if ends(&m.tris, o).0 != from {
+                    f.inner = same_group;
+                    f.paired |= same_group;
+                } else if o != h && same_group {
+                    f.doubled = true;
+                }
+            }
         }
     }
     let mut dir_at: Vec<Option<Pnt>> = vec![None; m.verts.len()];
@@ -127,10 +132,7 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
     for (ti, t) in m.tris.iter().enumerate() {
         for k in 0..3 {
             let (x, y) = (t[k], t[(k + 1) % 3]);
-            let inner = edge_tri
-                .get(&(y, x))
-                .map_or(false, |&o| tri_group[o] == tri_group[ti]);
-            if inner {
+            if flags[3 * ti + k].inner {
                 continue;
             }
             let d = m.verts[y] - m.verts[x];
@@ -155,17 +157,59 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
         verts: m.verts.clone(),
         tris: Vec::with_capacity(nt),
     };
+    let mut scratch = Scratch::new(m.verts.len());
     for g in groups {
         if g.len() < 3 || planes[g[0]].is_none() {
             out.tris.extend(g.iter().map(|&i| m.tris[i]));
             continue;
         }
-        match retriangulate(m, &g, planes[g[0]].unwrap().0, &vuse, &shared2) {
+        let n = planes[g[0]].unwrap().0;
+        let merged = retriangulate(m, &g, n, &vuse, &shared2, &flags, &mut scratch);
+        scratch.clear(m, &g);
+        match merged {
             Some(tris) if tris.len() < g.len() => out.tris.extend(tris),
             _ => out.tris.extend(g.iter().map(|&i| m.tris[i])),
         }
     }
     compact(out)
+}
+
+/// What `merge_coplanar` knows of the edge a triangle corner starts.
+#[derive(Clone, Copy, Default)]
+struct HalfEdge {
+    inner: bool,
+    paired: bool,
+    doubled: bool,
+}
+
+/// Per-vertex tables of the group being re-triangulated, reused between
+/// groups: a mesh has thousands of them, most a few triangles large.
+struct Scratch {
+    /// How many corners of the group's triangles are at the vertex.
+    own_use: Vec<u32>,
+    /// The next vertex along the group's boundary (`usize::MAX`: not on it).
+    next: Vec<usize>,
+    seen: Vec<bool>,
+}
+
+impl Scratch {
+    fn new(n_verts: usize) -> Scratch {
+        Scratch {
+            own_use: vec![0; n_verts],
+            next: vec![usize::MAX; n_verts],
+            seen: vec![false; n_verts],
+        }
+    }
+
+    fn clear(&mut self, m: &TriMesh, g: &[usize]) {
+        for &ti in g {
+            for &v in &m.tris[ti] {
+                self.own_use[v] = 0;
+                self.next[v] = usize::MAX;
+                self.seen[v] = false;
+            }
+        }
+    }
 }
 
 /// Drop vertices no triangle references any more.
@@ -188,59 +232,91 @@ fn compact(m: TriMesh) -> TriMesh {
     TriMesh { verts, tris }
 }
 
+/// Drop the vertices of a closed loop that lie on the line between their
+/// neighbours, first index first, where `may_drop` allows it.
+///
+/// A drop only changes the two neighbours, so the scan steps back one vertex
+/// instead of starting over: starting over is quadratic, and the rim of a
+/// plate with a thousand holes has tens of thousands of these vertices.
+fn drop_collinear(
+    lp: &mut Vec<usize>,
+    p2: &impl Fn(usize) -> [f64; 2],
+    may_drop: impl Fn(usize) -> bool,
+) {
+    let mut i = 0;
+    while i < lp.len() && lp.len() > 3 {
+        let k = lp.len();
+        let (a, b, c) = (lp[(i + k - 1) % k], lp[i], lp[(i + 1) % k]);
+        if !may_drop(b) {
+            i += 1;
+            continue;
+        }
+        let (pa, pb, pc) = (p2(a), p2(b), p2(c));
+        let cr = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+        let len = ((pc[0] - pa[0]).powi(2) + (pc[1] - pa[1]).powi(2)).sqrt();
+        if cr.abs() > 1e-9 * len * len.max(1.0) {
+            i += 1;
+            continue;
+        }
+        lp.remove(i);
+        // the last vertex is also a neighbour of the first
+        i = if i + 1 == k { 0 } else { i.saturating_sub(1) };
+    }
+}
+
 fn retriangulate(
     m: &TriMesh,
     g: &[usize],
     n: Pnt,
     vuse: &[usize],
     shared2: &[bool],
+    flags: &[HalfEdge],
+    scratch: &mut Scratch,
 ) -> Option<Vec<[usize; 3]>> {
-    // directed edges inside the group; boundary = no reverse twin
-    let mut dir: HashMap<(usize, usize), usize> = HashMap::new();
-    let mut own_use: HashMap<usize, usize> = HashMap::new();
+    let Scratch {
+        own_use,
+        next,
+        seen,
+    } = scratch;
+    // boundary = the group's half-edges with no reverse twin in the group
+    let mut starts: Vec<usize> = Vec::new();
     for &ti in g {
         let t = m.tris[ti];
         for k in 0..3 {
-            *dir.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
-            *own_use.entry(t[k]).or_insert(0) += 1;
+            own_use[t[k]] += 1;
+            let f = flags[3 * ti + k];
+            if f.doubled {
+                return None;
+            }
+            if !f.paired {
+                if next[t[k]] != usize::MAX {
+                    return None; // pinch vertex: leave the group alone
+                }
+                next[t[k]] = t[(k + 1) % 3];
+                starts.push(t[k]);
+            }
         }
     }
-    let mut next: HashMap<usize, usize> = HashMap::new();
-    for (&(a, b), &c) in &dir {
-        if c != 1 {
-            return None;
-        }
-        if !dir.contains_key(&(b, a)) && next.insert(a, b).is_some() {
-            return None; // pinch vertex: leave the group alone
-        }
-    }
-    if next.is_empty() {
+    if starts.is_empty() {
         return None;
     }
     // chain loops
     let mut loops: Vec<Vec<usize>> = Vec::new();
-    let mut seen: HashMap<usize, bool> = HashMap::new();
-    let mut starts: Vec<usize> = next.keys().copied().collect();
     starts.sort_unstable();
     for s in starts {
-        if seen.contains_key(&s) {
+        if seen[s] {
             continue;
         }
         let mut lp = vec![s];
-        seen.insert(s, true);
-        let mut cur = next[&s];
-        let mut guard = 0;
+        seen[s] = true;
+        let mut cur = next[s];
         while cur != s {
-            if seen.contains_key(&cur) {
+            if cur == usize::MAX || seen[cur] {
                 return None;
             }
-            seen.insert(cur, true);
+            seen[cur] = true;
             lp.push(cur);
-            cur = *next.get(&cur)?;
-            guard += 1;
-            if guard > next.len() + 1 {
-                return None;
-            }
+            cur = next[cur];
         }
         loops.push(lp);
     }
@@ -253,26 +329,7 @@ fn retriangulate(
     };
     // drop collinear boundary vertices nobody outside the group uses
     for lp in loops.iter_mut() {
-        let mut changed = true;
-        while changed && lp.len() > 3 {
-            changed = false;
-            let k = lp.len();
-            for i in 0..k {
-                let (a, b, c) = (lp[(i + k - 1) % k], lp[i], lp[(i + 1) % k]);
-                let outside = vuse[b] - own_use.get(&b).copied().unwrap_or(0);
-                if outside != 0 && !shared2[b] {
-                    continue;
-                }
-                let (pa, pb, pc) = (p2(a), p2(b), p2(c));
-                let cr = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-                let len = ((pc[0] - pa[0]).powi(2) + (pc[1] - pa[1]).powi(2)).sqrt();
-                if cr.abs() <= 1e-9 * len * len.max(1.0) {
-                    lp.remove(i);
-                    changed = true;
-                    break;
-                }
-            }
-        }
+        drop_collinear(lp, &p2, |b| vuse[b] == own_use[b] as usize || shared2[b]);
     }
     // outer loop = largest |area|; the others are holes of this connected region
     let area = |lp: &[usize]| -> f64 {
@@ -343,6 +400,57 @@ mod tests {
     use super::*;
     use crate::brep_algo_api::{cut, fuse};
     use crate::brep_prim_api::{make_box, make_cylinder, MeshParams};
+
+    /// What `drop_collinear` replaces: start over after every drop.
+    fn drop_collinear_from_the_start(
+        lp: &mut Vec<usize>,
+        p2: &impl Fn(usize) -> [f64; 2],
+        may_drop: impl Fn(usize) -> bool,
+    ) {
+        'again: while lp.len() > 3 {
+            let k = lp.len();
+            for i in 0..k {
+                let (a, b, c) = (p2(lp[(i + k - 1) % k]), p2(lp[i]), p2(lp[(i + 1) % k]));
+                let cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                let len = ((c[0] - a[0]).powi(2) + (c[1] - a[1]).powi(2)).sqrt();
+                if may_drop(lp[i]) && cr.abs() <= 1e-9 * len * len.max(1.0) {
+                    lp.remove(i);
+                    continue 'again;
+                }
+            }
+            return;
+        }
+    }
+
+    #[test]
+    fn stepping_back_drops_the_same_vertices_as_starting_over() {
+        let mut seed = 7u64;
+        let mut rnd = move |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for case in 0..400 {
+            // walks on a small grid: many collinear runs, some across the
+            // loop's end, some folding back, some vertices pinned
+            let n = 3 + rnd(40) as usize;
+            let mut at = [0.0f64, 0.0];
+            let pts: Vec<[f64; 2]> = (0..n)
+                .map(|_| {
+                    let step = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [1.0, 0.0]][rnd(4) as usize];
+                    at = [at[0] + step[0], at[1] + step[1]];
+                    at
+                })
+                .collect();
+            let pinned: Vec<bool> = (0..n).map(|_| rnd(5) == 0).collect();
+            let p2 = |i: usize| pts[i];
+            let (mut a, mut b): (Vec<usize>, Vec<usize>) = ((0..n).collect(), (0..n).collect());
+            drop_collinear(&mut a, &p2, |i| !pinned[i]);
+            drop_collinear_from_the_start(&mut b, &p2, |i| !pinned[i]);
+            assert_eq!(a, b, "case {case}: {pts:?}");
+        }
+    }
 
     #[test]
     fn merging_keeps_volume_and_shrinks_mesh() {

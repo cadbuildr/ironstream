@@ -191,7 +191,7 @@ impl TriMesh {
     /// duplicated triangles. Keeps STL output compact and the volume integral
     /// numerically clean without changing geometry.
     pub fn welded(&self, tol: f64) -> TriMesh {
-        use std::collections::HashMap;
+        use crate::fasthash::{fast_map, FastMap};
         let inv = if tol > 0.0 { 1.0 / tol } else { 1.0e9 };
         let key = |p: Pnt| -> (i64, i64, i64) {
             (
@@ -200,7 +200,7 @@ impl TriMesh {
                 (p.z * inv).round() as i64,
             )
         };
-        let mut map: HashMap<(i64, i64, i64), usize> = HashMap::new();
+        let mut map: FastMap<(i64, i64, i64), usize> = fast_map(self.verts.len() / 2);
         let mut out = TriMesh::new();
         let mut remap = Vec::with_capacity(self.verts.len());
         for v in &self.verts {
@@ -248,22 +248,17 @@ impl TriMesh {
     /// with several from its centroid. Only open edges are searched, so a
     /// conforming mesh costs one edge count.
     pub fn conformed(&self, tol: f64) -> TriMesh {
-        use std::collections::HashMap;
-        let mut count: HashMap<(usize, usize), u32> = HashMap::new();
-        for t in &self.tris {
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                *count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
-            }
-        }
-        let open: Vec<(usize, usize)> = {
-            let mut v: Vec<(usize, usize)> = count
-                .iter()
-                .filter(|(_, &c)| c == 1)
-                .map(|(&e, _)| e)
-                .collect();
-            v.sort_unstable();
-            v
+        use crate::edge_table::{ends, EdgeTable};
+        use crate::fasthash::{fast_map, FastMap};
+        // half-edges alone on their edge, by (low, high) vertex
+        let open: Vec<u32> = EdgeTable::new(&self.tris, self.verts.len())
+            .iter()
+            .filter(|hs| hs.len() == 1)
+            .map(|hs| hs[0])
+            .collect();
+        let low_high = |h: u32| {
+            let (a, b) = ends(&self.tris, h);
+            (a.min(b), a.max(b))
         };
         if open.is_empty() {
             return self.clone();
@@ -271,60 +266,53 @@ impl TriMesh {
         // vertex grid sized to the open edges
         let avg = open
             .iter()
-            .map(|&(a, b)| (self.verts[a] - self.verts[b]).norm())
+            .map(|&h| {
+                let (a, b) = low_high(h);
+                (self.verts[a] - self.verts[b]).norm()
+            })
             .sum::<f64>()
             / open.len() as f64;
         let cell = avg.max(tol * 10.0).max(1e-9);
-        let key = |p: Pnt| {
-            (
-                (p.x / cell).floor() as i64,
-                (p.y / cell).floor() as i64,
-                (p.z / cell).floor() as i64,
-            )
-        };
-        let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
-        for (i, &p) in self.verts.iter().enumerate() {
-            grid.entry(key(p)).or_default().push(i);
+        let index = |x: f64| (x / cell).floor() as i64;
+        // cell -> its first vertex; `after` chains the others, in index order
+        const NONE: usize = usize::MAX;
+        let mut grid: FastMap<(i64, i64, i64), usize> = fast_map(self.verts.len());
+        let mut after = vec![NONE; self.verts.len()];
+        for (i, &p) in self.verts.iter().enumerate().rev() {
+            if let Some(next) = grid.insert((index(p.x), index(p.y), index(p.z)), i) {
+                after[i] = next;
+            }
         }
-        let mut mids: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for &(a, b) in &open {
+        // points to insert on each open edge, by its half-edge
+        let mut mids: Vec<Vec<usize>> = Vec::new();
+        let mut mids_of = vec![NONE; self.tris.len() * 3];
+        for &h in &open {
+            let (a, b) = low_high(h);
             let (pa, pb) = (self.verts[a], self.verts[b]);
             let ab = pb - pa;
             let len2 = ab.dot(ab);
             if len2 <= tol * tol {
                 continue;
             }
-            let (k0, k1) = (
-                key(Pnt::new(pa.x.min(pb.x), pa.y.min(pb.y), pa.z.min(pb.z))),
-                key(Pnt::new(pa.x.max(pb.x), pa.y.max(pb.y), pa.z.max(pb.z))),
-            );
             let mut on: Vec<(f64, usize)> = Vec::new();
-            for cx in k0.0 - 1..=k1.0 + 1 {
-                for cy in k0.1 - 1..=k1.1 + 1 {
-                    for cz in k0.2 - 1..=k1.2 + 1 {
-                        let Some(cands) = grid.get(&(cx, cy, cz)) else {
-                            continue;
-                        };
-                        for &w in cands {
-                            if w == a || w == b {
-                                continue;
-                            }
-                            let pw = self.verts[w];
-                            let t = (pw - pa).dot(ab) / len2;
-                            if t <= 0.0 || t >= 1.0 {
-                                continue;
-                            }
-                            if (pw - (pa + ab * t)).norm() <= tol {
-                                on.push((t, w));
-                            }
+            for_cells_along([pa.x, pa.y, pa.z], [pb.x, pb.y, pb.z], cell, tol, |c| {
+                let mut w = grid.get(&c).copied().unwrap_or(NONE);
+                while w != NONE {
+                    if w != a && w != b {
+                        let pw = self.verts[w];
+                        let t = (pw - pa).dot(ab) / len2;
+                        if t > 0.0 && t < 1.0 && (pw - (pa + ab * t)).norm() <= tol {
+                            on.push((t, w));
                         }
                     }
+                    w = after[w];
                 }
-            }
+            });
             if !on.is_empty() {
                 on.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
                 on.dedup_by_key(|x| x.1);
-                mids.insert((a, b), on.into_iter().map(|x| x.1).collect());
+                mids_of[h as usize] = mids.len();
+                mids.push(on.into_iter().map(|x| x.1).collect());
             }
         }
         if mids.is_empty() {
@@ -334,7 +322,7 @@ impl TriMesh {
             verts: self.verts.clone(),
             tris: Vec::with_capacity(self.tris.len() + mids.len() * 2),
         };
-        for t in &self.tris {
+        for (ti, t) in self.tris.iter().enumerate() {
             // inserted points along each directed edge
             let mut ring: Vec<usize> = Vec::with_capacity(6);
             let mut split_edges = 0;
@@ -342,7 +330,7 @@ impl TriMesh {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
                 ring.push(a);
-                if let Some(ms) = mids.get(&(a.min(b), a.max(b))) {
+                if let Some(ms) = mids.get(mids_of[3 * ti + k]) {
                     split_edges += 1;
                     split_k = k;
                     if a < b {
@@ -384,16 +372,56 @@ impl TriMesh {
     /// Number of boundary edges (edges used by exactly one triangle). Zero for a
     /// closed manifold; a quick watertightness sanity signal.
     pub fn open_edge_count(&self, tol: f64) -> usize {
-        use std::collections::HashMap;
         let welded = self.welded(tol);
-        let mut edges: HashMap<(usize, usize), i32> = HashMap::new();
-        for t in &welded.tris {
-            for &(i, j) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                let k = if i < j { (i, j) } else { (j, i) };
-                *edges.entry(k).or_insert(0) += 1;
+        crate::edge_table::EdgeTable::new(&welded.tris, welded.verts.len())
+            .iter()
+            .filter(|hs| hs.len() != 2)
+            .count()
+    }
+}
+
+/// Calls `f` for the grid cells that can hold a point within `tol` of the
+/// segment `a`-`b`, in (x, y, z) order. Only cells near the segment: the box
+/// around a long diagonal edge holds thousands of cells it never comes near.
+fn for_cells_along(
+    a: [f64; 3],
+    b: [f64; 3],
+    cell: f64,
+    tol: f64,
+    mut f: impl FnMut((i64, i64, i64)),
+) {
+    // twice the tolerance, plus what dividing by `cell` can round away
+    let reach = |k: usize| 2.0 * tol + 1e-9 * (a[k].abs().max(b[k].abs()) + cell);
+    // cells along axis `k` that the part `t0..=t1` of the segment comes near
+    let cells = |k: usize, (t0, t1): (f64, f64)| {
+        let (p, q) = (a[k] + (b[k] - a[k]) * t0, a[k] + (b[k] - a[k]) * t1);
+        let r = reach(k);
+        (
+            ((p.min(q) - r) / cell).floor() as i64,
+            ((p.max(q) + r) / cell).floor() as i64,
+        )
+    };
+    // the part of `t0..=t1` that comes near cell `c` along axis `k`
+    let part = |k: usize, c: i64, (t0, t1): (f64, f64)| {
+        let d = b[k] - a[k];
+        let r = reach(k);
+        let (lo, hi) = (c as f64 * cell - r - a[k], (c + 1) as f64 * cell + r - a[k]);
+        if d.abs() <= r {
+            return (t0, t1); // runs along the slab
+        }
+        let (u, v) = (lo / d, hi / d);
+        (t0.max(u.min(v)).min(t1), t1.min(u.max(v)).max(t0))
+    };
+    let (x0, x1) = cells(0, (0.0, 1.0));
+    for cx in x0..=x1 {
+        let tx = part(0, cx, (0.0, 1.0));
+        let (y0, y1) = cells(1, tx);
+        for cy in y0..=y1 {
+            let (z0, z1) = cells(2, part(1, cy, tx));
+            for cz in z0..=z1 {
+                f((cx, cy, cz));
             }
         }
-        edges.values().filter(|&&c| c != 2).count()
     }
 }
 
@@ -429,6 +457,41 @@ mod tests {
         quad(&mut m, 2, 3, 7, 6); // y=1
         quad(&mut m, 3, 0, 4, 7); // x=0
         m
+    }
+
+    #[test]
+    fn cells_along_a_segment_hold_every_point_near_it() {
+        let mut seed = 11u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        for case in 0..2000 {
+            // every third segment runs along an axis, on a cell wall
+            let (cell, tol) = (0.7, 0.01);
+            let mut a = [rnd() * 40.0, rnd() * 40.0, rnd() * 40.0];
+            let mut b = [rnd() * 40.0, rnd() * 40.0, rnd() * 40.0];
+            if case % 3 == 0 {
+                a[case % 2] = 7.0 * cell;
+                b[case % 2] = 7.0 * cell;
+            }
+            let mut cells = Vec::new();
+            for_cells_along(a, b, cell, tol, |c| cells.push(c));
+            assert!(cells.windows(2).all(|w| w[0] < w[1]), "in order, once each");
+            for _ in 0..40 {
+                let t = rnd() + 0.5;
+                let p = |k: usize| a[k] + (b[k] - a[k]) * t + rnd_in(tol, k, t);
+                let c = |k: usize| (p(k) / cell).floor() as i64;
+                let at = (c(0), c(1), c(2));
+                assert!(cells.binary_search(&at).is_ok(), "{at:?} for {a:?} {b:?}");
+            }
+        }
+        fn rnd_in(tol: f64, k: usize, t: f64) -> f64 {
+            // a push of at most tol / sqrt(3) per axis
+            ((t * 1e6 + k as f64 * 2.1).sin()) * tol * 0.57
+        }
     }
 
     #[test]
