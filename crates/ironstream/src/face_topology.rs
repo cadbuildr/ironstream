@@ -9,6 +9,8 @@
 //!
 //! 1. every triangle on a hinted curved surface (cylinder, cone, sphere,
 //!    torus) belongs to that surface, as in [`crate::analytic_step`];
+//!    A freeform face its builder recorded (`Solid::patches`: a loft, a
+//!    thickened sheet) is matched the same way;
 //! 2. the other triangles join their neighbours across edges where the two
 //!    meet at less than `smooth_angle_deg`: a flat face is one face, and an
 //!    unhinted curved patch (a fillet, a loft, an arc in a profile) is one
@@ -36,6 +38,10 @@ const COPLANAR_DEG: f64 = 0.25;
 /// Two flat patches are facets of one curved surface when the wider is at
 /// most this many times the narrower across their shared seam.
 const MAX_FACET_WIDTH_RATIO: f64 = 2.5;
+
+/// A recorded freeform face whose normals all stay within this angle (degrees)
+/// is flat: it is classified as a plane, like any other flat face.
+const FLAT_PATCH_DEG: f64 = 0.02;
 
 /// No face on that side (an open mesh boundary).
 pub const NO_FACE: u32 = u32::MAX;
@@ -203,6 +209,25 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         }
     }
 
+    // Freeform faces next, numbered after the hints.
+    let first_patch = solid.hints().len() as i32;
+    let mut next = first_patch;
+    for patch in solid.patches() {
+        let index = patch.index();
+        for t in 0..nt {
+            if hint_of[t] >= 0 {
+                continue;
+            }
+            let Some(n) = normals[t] else { continue };
+            let [a, b, c] = m.tris[t];
+            let centroid = (m.verts[a] + m.verts[b] + m.verts[c]) * (1.0 / 3.0);
+            if let Some(f) = index.face_at(centroid, n, diag * 1e-6) {
+                hint_of[t] = next + f as i32;
+            }
+        }
+        next += patch.face_count() as i32;
+    }
+
     // -- segments, split at T-junctions --------------------------------------
     // (lo, hi, tri) for every triangle side; sorting groups shared sides.
     let mut sides: Vec<(u32, u32, u32)> = Vec::with_capacity(nt * 3);
@@ -284,6 +309,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     };
     let adjacent = pairs(&groups);
     let cos_flat = COPLANAR_DEG.to_radians().cos();
+    let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
     // A connected run of triangles claimed by one hint that is flat is not
     // that curved surface: a hint can be loose (a revolve stamps a torus
     // through any three profile corners), and a ring of tiny ears on a flat
@@ -302,7 +328,12 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             }
             let n = normals[t].unwrap_or(Pnt::new(0.0, 0.0, 0.0));
             let e = first.entry(hd.find(t as u32)).or_insert((n, true));
-            if e.1 && e.0.dot(n).abs() < cos_flat {
+            let cos_run = if hint_of[t] >= first_patch {
+                cos_flat_patch
+            } else {
+                cos_flat
+            };
+            if e.1 && e.0.dot(n).abs() < cos_run {
                 e.1 = false;
             }
         }

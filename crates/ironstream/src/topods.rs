@@ -8,6 +8,7 @@
 
 use crate::gp::{Pnt, Trsf, EPS};
 use crate::mesh::{BBox, TriMesh};
+use crate::smooth_patch::SmoothPatch;
 
 /// A point in space (`TopoDS_Vertex`).
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +115,9 @@ pub struct Solid {
     /// one (see [`crate::brep`]). Preferred for volume; booleans use it for
     /// the exact drill path and drop it when they can't carry it.
     brep: Option<crate::brep::BSolid>,
+    /// Provenance of freeform faces (lofted, thickened), like `hints` for
+    /// analytic ones. Only `face_topology` reads it.
+    patches: Vec<SmoothPatch>,
 }
 
 impl Solid {
@@ -122,12 +126,18 @@ impl Solid {
             mesh,
             hints: Vec::new(),
             brep: None,
+            patches: Vec::new(),
         }
     }
 
     /// Attach analytic surface provenance (see the `hints` field docs).
     pub fn with_hints(mesh: TriMesh, hints: Vec<crate::geom::Surface>) -> Self {
-        Solid { mesh, hints, brep: None }
+        Solid {
+            mesh,
+            hints,
+            brep: None,
+            patches: Vec::new(),
+        }
     }
 
     /// Exact boundary representation, when one was carried through.
@@ -151,6 +161,20 @@ impl Solid {
     /// Merge another solid's provenance into this one (used by booleans).
     pub fn merge_hints_from(&mut self, other: &Solid) {
         self.hints.extend(other.hints.iter().cloned());
+        for p in &other.patches {
+            self.add_patch(p.clone());
+        }
+    }
+
+    /// Freeform faces this solid's boundary is known to sample.
+    pub fn patches(&self) -> &[SmoothPatch] {
+        &self.patches
+    }
+
+    pub fn add_patch(&mut self, patch: SmoothPatch) {
+        if !self.patches.iter().any(|p| p.same(&patch)) {
+            self.patches.push(patch);
+        }
     }
 
     pub fn empty() -> Self {
@@ -158,6 +182,7 @@ impl Solid {
             mesh: TriMesh::new(),
             hints: Vec::new(),
             brep: None,
+            patches: Vec::new(),
         }
     }
 
@@ -199,6 +224,7 @@ impl Solid {
             mesh: self.mesh.transformed(t),
             hints: crate::geom::transform_hints(&self.hints, t),
             brep: self.brep.as_ref().and_then(|b| b.rigid_transformed(t)),
+            patches: self.patches.iter().map(|p| p.transformed(t)).collect(),
         }
     }
 
@@ -206,6 +232,9 @@ impl Solid {
         self.mesh.transform(t);
         self.hints = crate::geom::transform_hints(&self.hints, t);
         self.brep = self.brep.as_ref().and_then(|b| b.rigid_transformed(t));
+        for p in &mut self.patches {
+            *p = p.transformed(t);
+        }
     }
 
     /// Weld + clean the boundary (call after booleans / assembly).
@@ -214,6 +243,7 @@ impl Solid {
             mesh: self.mesh.welded(tol),
             hints: self.hints.clone(),
             brep: self.brep.clone(),
+            patches: self.patches.clone(),
         }
     }
 }

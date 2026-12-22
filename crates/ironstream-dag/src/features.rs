@@ -18,7 +18,8 @@
 //!   semantics.
 
 use ironstream::prelude::*;
-use std::collections::HashMap;
+use ironstream::smooth_patch::SmoothPatch;
+use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -1575,8 +1576,21 @@ pub fn lumps(solid: &Solid) -> Vec<Solid> {
 /// Thicken an open sheet: its vertices moved `a` and `b` along their normals
 /// (a < b) bound the solid, joined by walls along the sheet's open edges.
 pub fn thicken_sheet(sheet: &TriMesh, a: f64, b: f64) -> Solid {
+    thicken_faces(sheet, None, a, b)
+}
+
+/// [`thicken_sheet`] of a sheet whose faces are known (`faces`: the smooth
+/// face of each triangle). The solid keeps them as a [`SmoothPatch`]: the two
+/// offsets of each face, and one wall per smooth stretch of its open edge.
+pub fn thicken_faces(sheet: &TriMesh, faces: Option<&[u32]>, a: f64, b: f64) -> Solid {
     let scale = scale_of(sheet);
-    let m = sheet.welded(1e-7 * scale);
+    let (m, faces) = match faces {
+        Some(f) => {
+            let (m, f) = welded_faces(sheet, f, 1e-7 * scale);
+            (m, Some(f))
+        }
+        None => (sheet.welded(1e-7 * scale), None),
+    };
     let mut vn = vec![Pnt::new(0.0, 0.0, 0.0); m.verts.len()];
     for tr in &m.tris {
         let (p0, p1, p2) = (m.verts[tr[0]], m.verts[tr[1]], m.verts[tr[2]]);
@@ -1616,7 +1630,84 @@ pub fn thicken_sheet(sheet: &TriMesh, a: f64, b: f64) -> Solid {
             }
         }
     }
-    solid_from_tris(out)
+    let ids = faces.map(|f| thickened_face_ids(&m, &f, &count));
+    let patch = ids.map(|ids| {
+        let tri = |t: &[usize; 3]| t.map(|i| out.verts[i]);
+        SmoothPatch::new(out.tris.iter().map(tri).zip(ids).collect())
+    });
+    let mut solid = solid_from_tris(out);
+    if let Some(p) = patch {
+        solid.add_patch(p);
+    }
+    solid
+}
+
+/// `TriMesh::welded`, keeping the face of each triangle that is left.
+fn welded_faces(sheet: &TriMesh, faces: &[u32], tol: f64) -> (TriMesh, Vec<u32>) {
+    // one triangle at a time would lose the shared vertices: weld the
+    // vertices alone (no triangle to drop), then the triangles here
+    let key = |p: Pnt| [p.x, p.y, p.z].map(|x| (x / tol).round() as i64);
+    let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut m = TriMesh::new();
+    let mut kept = Vec::with_capacity(faces.len());
+    for (t, f) in sheet.tris.iter().zip(faces) {
+        let w = t.map(|i| {
+            let p = sheet.verts[i];
+            *ids.entry(key(p)).or_insert_with(|| {
+                m.verts.push(p);
+                m.verts.len() - 1
+            })
+        });
+        if w[0] != w[1] && w[1] != w[2] && w[2] != w[0] {
+            m.tris.push(w);
+            kept.push(*f);
+        }
+    }
+    (m, kept)
+}
+
+/// The face of every triangle `thicken_faces` makes, in the order it makes
+/// them. Neighbouring stretches of a face's open edge share a wall unless the
+/// edge turns a corner between them.
+fn thickened_face_ids(m: &TriMesh, faces: &[u32], count: &HashMap<(usize, usize), i32>) -> Vec<u32> {
+    const CORNER_DEG: f64 = 30.0;
+    let n = faces.iter().max().map_or(0, |f| f + 1);
+    let mut ids: Vec<u32> = faces.iter().flat_map(|&f| [f, f + n]).collect();
+    // open edges in the order the walls are made: (from, to, face)
+    let mut open = Vec::new();
+    for (tr, &f) in m.tris.iter().zip(faces) {
+        for k in 0..3 {
+            let (x, y) = (tr[k], tr[(k + 1) % 3]);
+            if count[&(x.min(y), x.max(y))] == 1 {
+                open.push((x, y, f));
+            }
+        }
+    }
+    let from: HashMap<usize, usize> = open.iter().enumerate().map(|(i, e)| (e.0, i)).collect();
+    let next = |i: usize| -> Option<usize> {
+        let (x, y, f) = open[i];
+        let &j = from.get(&y)?;
+        let (_, z, g) = open[j];
+        let turn = unit(m.verts[y] - m.verts[x]).dot(unit(m.verts[z] - m.verts[y]));
+        (f == g && turn > CORNER_DEG.to_radians().cos()).then_some(j)
+    };
+    let follows: HashSet<usize> = (0..open.len()).filter_map(next).collect();
+    let mut wall = vec![u32::MAX; open.len()];
+    let mut id = 2 * n;
+    // walls from their first stretch, then those that close on themselves
+    let firsts = (0..open.len()).filter(|i| !follows.contains(i));
+    for start in firsts.chain(0..open.len()) {
+        let mut at = Some(start);
+        let mut used = false;
+        while let Some(i) = at.filter(|&i| wall[i] == u32::MAX) {
+            wall[i] = id;
+            used = true;
+            at = next(i);
+        }
+        id += used as u32;
+    }
+    ids.extend(wall.iter().flat_map(|&w| [w, w]));
+    ids
 }
 
 /// A sheet joining equal-length point rows (`closed`: each row is a loop).
