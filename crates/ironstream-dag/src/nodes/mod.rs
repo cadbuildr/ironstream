@@ -23,6 +23,7 @@ mod geom_helpers;
 mod loft_sheet;
 mod misc;
 pub mod sheet_metal;
+mod sm_flat;
 mod sm_loft;
 mod solids_extra;
 mod svg;
