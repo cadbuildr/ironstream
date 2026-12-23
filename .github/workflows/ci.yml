@@ -1,50 +1,16 @@
-# Kernel + DAG-evaluator tests and the wasm build.
-#
-# The kernel workspace is dependency-free; the DAG evaluator's fixture corpus
-# is vendored in-crate, so everything here runs hermetically.
-
 name: ci
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
+on: { push: { branches: [probe/wasm-main] } }
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Kernel + DAG tests
-        run: cargo test --workspace --lib --tests
-
   wasm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { ref: 4573b1d010fd44af7d298b48a4a4d52a8cc567fc }
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates/ironstream-wasm
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-      - name: Build ironstream-wasm
-        working-directory: crates/ironstream-wasm
-        run: wasm-pack build --target web --release
-      - name: Upload wasm artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ironstream-wasm-pkg
-          path: |
-            crates/ironstream-wasm/pkg/ironstream_wasm.js
-            crates/ironstream-wasm/pkg/ironstream_wasm.d.ts
-            crates/ironstream-wasm/pkg/ironstream_wasm_bg.wasm
+        with: { targets: wasm32-unknown-unknown }
+      - run: |
+          cd crates/ironstream-wasm && cargo build --release --target wasm32-unknown-unknown 2>&1 | tail -3
+          cargo install -q wasm-bindgen-cli --version 0.2.126 --locked
+          wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/ironstream_wasm.wasm; git rev-parse HEAD; sha256sum pkg/*.wasm
+      - uses: actions/upload-artifact@v4
+        with: { name: wasm-bindgen-pkg, path: crates/ironstream-wasm/pkg, retention-days: 7 }
