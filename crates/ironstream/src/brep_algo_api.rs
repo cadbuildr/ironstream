@@ -7,12 +7,14 @@ use crate::mesh::{BBox, TriMesh};
 use crate::topods::Solid;
 
 const WELD_TOL: f64 = 1e-6;
+/// Widest slit the clean-up closes, as a share of the model's size.
+const SLIT_WIDTH: f64 = 1e-4;
 
 /// Clean a boolean's raw output: weld, then re-merge the coplanar slivers
 /// the BSP left behind (see `coplanar`). When that leaves the surface open
 /// (T-junctions or needle triangles from the clipper), repair it: split at
 /// T-junctions, drop needles, close what they left open, drop the folded pairs
-/// that leaves, then merge again.
+/// that leaves, then merge again and close the slits still left.
 /// The repair runs only when needed: on an already closed result it adds
 /// triangles and can carry tool points across near-coincident faces.
 /// `IRONSTREAM_NO_MERGE=1` keeps the raw welded fragments.
@@ -31,11 +33,13 @@ fn post_boolean(m: TriMesh) -> TriMesh {
         .without_needles(WELD_TOL)
         .conformed(WELD_TOL * 10.0)
         .without_folds();
-    crate::coplanar::merge_coplanar(&r)
+    let r = crate::coplanar::merge_coplanar(&r)
         .conformed(WELD_TOL * 10.0)
         .without_needles(WELD_TOL)
-        .conformed(WELD_TOL * 10.0)
-        .without_folds()
+        .conformed(WELD_TOL * 10.0);
+    let b = r.bbox();
+    let size = (0..3).map(|k| b.max[k] - b.min[k]).fold(0.0, f64::max);
+    r.without_slits(size * SLIT_WIDTH).without_folds()
 }
 
 /// Do two solids' bounding boxes overlap (with a small margin)? If not, their

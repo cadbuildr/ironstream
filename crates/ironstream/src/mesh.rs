@@ -242,6 +242,91 @@ impl TriMesh {
         }
     }
 
+    /// Close the thin slits left in the surface: loops of directed edges that
+    /// no neighbour runs back along. Such edges always form closed loops, so
+    /// filling each loop matches every one of them. Only loops narrower than
+    /// `max_width` (area over length) are filled; a wide hole is a fault that
+    /// should stay visible.
+    pub fn without_slits(&self, max_width: f64) -> TriMesh {
+        use crate::edge_table::{ends, EdgeTable};
+        use std::collections::BTreeMap;
+        // for each vertex, the ends of the edges missing from it: a missing
+        // edge runs against the half-edge that has no partner
+        let mut missing: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for hs in EdgeTable::new(&self.tris, self.verts.len()).iter() {
+            let (lo, hi) = {
+                let (a, b) = ends(&self.tris, hs[0]);
+                (a.min(b), a.max(b))
+            };
+            let rising = hs.iter().filter(|&&h| ends(&self.tris, h).0 == lo).count();
+            let falling = hs.len() - rising;
+            for _ in falling..rising {
+                missing.entry(hi).or_default().push(lo);
+            }
+            for _ in rising..falling {
+                missing.entry(lo).or_default().push(hi);
+            }
+        }
+        let mut out = self.clone();
+        let mut path: Vec<usize> = Vec::new();
+        while let Some(&start) = missing.keys().next() {
+            path.clear();
+            path.push(start);
+            // walk on; whenever the walk meets itself, that loop is complete
+            while let Some(&at) = path.last() {
+                let Some(ends) = missing.get_mut(&at) else {
+                    break;
+                };
+                let next = ends.pop();
+                if ends.is_empty() {
+                    missing.remove(&at);
+                }
+                let Some(next) = next else { break };
+                match path.iter().position(|&v| v == next) {
+                    Some(i) => {
+                        let ring = path.split_off(i);
+                        path.push(next);
+                        out.tris.extend(self.slit_fill(ring, max_width));
+                    }
+                    None => path.push(next),
+                }
+            }
+        }
+        out
+    }
+
+    /// Triangles that fill `ring`, cutting off the smallest corner each time;
+    /// none when the ring is wider than `max_width`.
+    fn slit_fill(&self, mut ring: Vec<usize>, max_width: f64) -> Vec<[usize; 3]> {
+        const MAX_RING: usize = 512;
+        if ring.len() < 3 || ring.len() > MAX_RING {
+            return Vec::new();
+        }
+        let length: f64 = (0..ring.len())
+            .map(|i| (self.verts[ring[(i + 1) % ring.len()]] - self.verts[ring[i]]).norm())
+            .sum();
+        let mut fill = Vec::with_capacity(ring.len() - 2);
+        let mut area = 0.0;
+        while ring.len() >= 3 {
+            let n = ring.len();
+            let corner = |i: usize| [ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]];
+            let size = |t: [usize; 3]| {
+                let [a, b, c] = t.map(|v| self.verts[v]);
+                (b - a).cross(c - a).norm() / 2.0
+            };
+            let i = (0..n)
+                .min_by(|&i, &j| size(corner(i)).total_cmp(&size(corner(j))))
+                .unwrap_or(0);
+            area += size(corner(i));
+            fill.push(corner(i));
+            ring.remove(i);
+        }
+        if area > max_width * length {
+            return Vec::new();
+        }
+        fill
+    }
+
     /// Drop pairs of triangles on the same three corners that face opposite
     /// ways: a fold of no thickness, whose edges carry four triangles.
     pub fn without_folds(&self) -> TriMesh {
@@ -484,6 +569,43 @@ mod tests {
         quad(&mut m, 2, 3, 7, 6); // y=1
         quad(&mut m, 3, 0, 4, 7); // x=0
         m
+    }
+
+    /// Slits along the top's diagonal and one edge close; a missing triangle
+    /// is a hole and stays.
+    #[test]
+    fn slits_close_and_holes_stay() {
+        let unmatched = |m: &TriMesh| {
+            let mut net = std::collections::BTreeMap::new();
+            for t in &m.tris {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    *net.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+                }
+            }
+            net.values().filter(|n| **n != 0).count()
+        };
+        let mut m = unit_cube().welded(1e-9);
+        let at = |m: &TriMesh, x: f64, y: f64, z: f64| {
+            let p = Pnt::new(x, y, z);
+            m.verts.iter().position(|v| v.distance(p) < 1e-9).unwrap()
+        };
+        // the top half (0,0,1) (1,1,1) (0,1,1), split at a point just off the
+        // diagonal and at one just off its edge x = 0
+        let (a, b, c) = (at(&m, 0., 0., 1.), at(&m, 1., 1., 1.), at(&m, 0., 1., 1.));
+        let half = |t: &[usize; 3]| t.contains(&a) && t.contains(&b) && t.contains(&c);
+        m.tris.retain(|t| !half(t));
+        let holed = m.clone();
+        assert_eq!(unmatched(&holed), 3);
+        assert_eq!(holed.without_slits(1e-3).tris.len(), holed.tris.len());
+        let d = m.verts.len();
+        m.verts.push(Pnt::new(0.5, 0.5002, 1.0));
+        m.verts.push(Pnt::new(0.0002, 0.5, 1.0));
+        m.tris.extend([[a, d, d + 1], [d, b, c], [d, c, d + 1]]);
+        assert_eq!(unmatched(&m), 6);
+        let closed = m.without_slits(1e-3);
+        assert_eq!(unmatched(&closed), 0);
+        assert!((closed.signed_volume() - 1.0).abs() < 1e-9);
     }
 
     #[test]
