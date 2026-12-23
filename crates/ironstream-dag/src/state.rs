@@ -28,7 +28,17 @@ pub enum Curve2 {
     /// (perpendicular offset of the midpoint), discretized on demand.
     Arc { p1: String, p2: String, bulge: f64 },
     /// A sampled curve (an interpolated Spline), endpoints included.
-    Poly { pts: Vec<P2> },
+    /// `spans` are the cubic pieces it was sampled from, in order; empty for
+    /// a curve only known as points.
+    Poly { pts: Vec<P2>, spans: Vec<Span> },
+}
+
+/// One cubic Bezier span of an interpolated spline.
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub ctrl: [P2; 4],
+    /// Segments it was sampled with.
+    pub steps: usize,
 }
 
 /// A closed 2D profile: an ordered list of sketch curves forming a loop.

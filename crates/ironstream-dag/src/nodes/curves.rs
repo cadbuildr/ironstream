@@ -293,7 +293,7 @@ pub fn op_projected_edges(state: &mut State, id: &str, node: &DagNode) {
     state.profiles.insert(
         id.to_string(),
         Profile {
-            curves: vec![Curve2::Poly { pts }],
+            curves: vec![Curve2::Poly { pts, spans: Vec::new() }],
             explicit_points: None,
         },
     );

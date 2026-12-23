@@ -17,7 +17,7 @@
 use super::edits::{part_trsf, string};
 use super::geom_helpers::{curve_points, gather_profile_curves, resolve_shape_loop, spline_span_steps};
 use crate::dag::{dep_id, dep_ids, DagNode};
-use crate::state::{Curve2, OpResult, OpShape, Profile, State, P2};
+use crate::state::{Curve2, OpResult, OpShape, Profile, Span, State, P2};
 use ironstream::prelude::*;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -80,7 +80,7 @@ pub fn op_bezier(state: &mut State, id: &str, node: &DagNode) {
         .collect();
     state
         .curves
-        .insert(id.to_string(), Curve2::Poly { pts: samples });
+        .insert(id.to_string(), Curve2::Poly { pts: samples, spans: Vec::new() });
 }
 
 /// `BSpline`: the C2 cubic through its points (replicad
@@ -92,18 +92,18 @@ pub fn op_bspline(state: &mut State, id: &str, node: &DagNode) {
         .iter()
         .filter_map(|p| state.points2d.get(p).copied())
         .collect();
-    let Some(samples) = pen_spline(&pts, None, &state.mesh_params) else {
+    let Some((samples, spans)) = pen_spline(&pts, None, &state.mesh_params) else {
         state.error(format!("BSpline#{id}: needs two distinct points"));
         return;
     };
     state.bspline_points.insert(id.to_string(), pts);
     state
         .curves
-        .insert(id.to_string(), Curve2::Poly { pts: samples });
+        .insert(id.to_string(), Curve2::Poly { pts: samples, spans });
 }
 
 /// replicad `interpolatedSplineToPen`, sampled.
-fn pen_spline(points: &[P2], start_tangent: Option<V2>, mp: &MeshParams) -> Option<Vec<P2>> {
+fn pen_spline(points: &[P2], start_tangent: Option<V2>, mp: &MeshParams) -> Option<(Vec<P2>, Vec<Span>)> {
     let mut p: Vec<V2> = Vec::new();
     for q in points {
         if p.last().is_none_or(|l: &V2| {
@@ -147,13 +147,16 @@ fn pen_spline(points: &[P2], start_tangent: Option<V2>, mp: &MeshParams) -> Opti
         m[i] = mul(sub(r[i], mul(m[i + 1], c[i])), 1.0 / b[i]);
     }
     let mut out = vec![p2(p[0])];
+    let mut spans = Vec::with_capacity(n);
     for i in 0..n {
         let s = h[i] / 3.0;
         let (c0, c3) = (p[i], p[i + 1]);
         let c1 = add(c0, mul(m[i], s));
         let c2 = sub(c3, mul(m[i + 1], s));
         // As many segments as the span turns through (see `spline_span_steps`).
-        let steps = spline_span_steps([p2(c0), p2(c1), p2(c2), p2(c3)], mp);
+        let ctrl = [p2(c0), p2(c1), p2(c2), p2(c3)];
+        let steps = spline_span_steps(ctrl, mp);
+        spans.push(Span { ctrl, steps });
         for k in 1..=steps {
             let t = k as f64 / steps as f64;
             let u = 1.0 - t;
@@ -164,7 +167,7 @@ fn pen_spline(points: &[P2], start_tangent: Option<V2>, mp: &MeshParams) -> Opti
             ]));
         }
     }
-    Some(out)
+    Some((out, spans))
 }
 
 /// End tangent of a sketch curve (second-order estimate on its samples).
@@ -202,8 +205,8 @@ pub fn profile_curves(state: &State, node: &DagNode) -> Vec<Curve2> {
     for i in &ids {
         if let Some(raw) = state.bspline_points.get(i) {
             let t = out.last().and_then(|c| end_tangent(state, c));
-            if let Some(pts) = pen_spline(raw, t, &state.mesh_params) {
-                out.push(Curve2::Poly { pts });
+            if let Some((pts, spans)) = pen_spline(raw, t, &state.mesh_params) {
+                out.push(Curve2::Poly { pts, spans });
                 continue;
             }
         }
@@ -461,7 +464,7 @@ fn store_loops(state: &mut State, id: &str, loops: Vec<Vec<V2>>) {
         state.profiles.insert(
             id.to_string(),
             Profile {
-                curves: vec![Curve2::Poly { pts }],
+                curves: vec![Curve2::Poly { pts, spans: Vec::new() }],
                 explicit_points: None,
             },
         );

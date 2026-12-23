@@ -299,7 +299,7 @@ fn resolve_seg(state: &State, c: &Curve2) -> Option<Seg> {
     match c {
         Curve2::Line { p1, p2 } => Some(Seg::Line(p(p1)?, p(p2)?)),
         Curve2::Arc { p1, p2, bulge } => Some(Seg::Arc(p(p1)?, p(p2)?, *bulge)),
-        Curve2::Poly { pts } => (pts.len() >= 2).then(|| Seg::Poly(pts.clone())),
+        Curve2::Poly { pts, .. } => (pts.len() >= 2).then(|| Seg::Poly(pts.clone())),
     }
 }
 
