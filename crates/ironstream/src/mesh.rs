@@ -242,6 +242,33 @@ impl TriMesh {
         }
     }
 
+    /// Drop pairs of triangles on the same three corners that face opposite
+    /// ways: a fold of no thickness, whose edges carry four triangles.
+    pub fn without_folds(&self) -> TriMesh {
+        use crate::fasthash::{fast_map, FastMap};
+        // corners in rising order, and whether they run that way
+        let key = |t: &[usize; 3]| {
+            let mut s = *t;
+            s.sort_unstable();
+            let k = t.iter().position(|&v| v == s[0]).unwrap_or(0);
+            (s, t[(k + 1) % 3] == s[1])
+        };
+        let mut waiting: FastMap<([usize; 3], bool), Vec<usize>> = fast_map(self.tris.len());
+        let mut keep = vec![true; self.tris.len()];
+        for (i, t) in self.tris.iter().enumerate() {
+            let (corners, rising) = key(t);
+            match waiting.get_mut(&(corners, !rising)).and_then(Vec::pop) {
+                Some(o) => (keep[i], keep[o]) = (false, false),
+                None => waiting.entry((corners, rising)).or_default().push(i),
+            }
+        }
+        let tris = self.tris.iter().zip(&keep).filter(|(_, k)| **k);
+        TriMesh {
+            verts: self.verts.clone(),
+            tris: tris.map(|(t, _)| *t).collect(),
+        }
+    }
+
     /// Split triangles at vertices that lie on their *open* edges (T-junctions
     /// left by polygon clipping), so every edge is shared by two triangles. A
     /// triangle with one split edge is fanned from the opposite corner; one
