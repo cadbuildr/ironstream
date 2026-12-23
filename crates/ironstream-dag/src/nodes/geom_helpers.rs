@@ -2,7 +2,7 @@
 //! quaternion frames, arc discretization and sketch-local lookups.
 
 use crate::dag::{dep_id, dep_ids, DagNode};
-use crate::state::{Curve2, State, P2};
+use crate::state::{Curve2, Span, State, P2};
 use ironstream::prelude::*;
 use std::f64::consts::PI;
 
@@ -260,7 +260,7 @@ fn profile_local_loop(state: &State, profile: &crate::state::Profile) -> Vec<P2>
                     }
                 }
             }
-            Curve2::Poly { pts } => {
+            Curve2::Poly { pts, .. } => {
                 if pts.len() >= 2 {
                     out.extend_from_slice(&pts[..pts.len() - 1]);
                 }
@@ -288,7 +288,7 @@ pub fn curve_points(state: &State, c: &Curve2) -> Vec<P2> {
             }
             _ => Vec::new(),
         },
-        Curve2::Poly { pts } => pts.clone(),
+        Curve2::Poly { pts, .. } => pts.clone(),
     }
 }
 
@@ -348,7 +348,7 @@ pub fn resolve_open_edges(state: &State, shape_id: &str, plane: &Trsf) -> Option
 /// Sample the C2 cubic through `pts` (chord-length spans, natural-like
 /// end tangents as replicad's interpolated spline), `per_span` steps a span.
 pub fn interpolate_spline(pts: &[P2], per_span: usize) -> Vec<P2> {
-    interpolate_spline_with(pts, |_| per_span)
+    interpolate_spline_with(pts, |_| per_span).0
 }
 
 /// Most samples a spline span ever gets (the old fixed count).
@@ -361,7 +361,8 @@ pub const SPLINE_MAX_PER_SPAN: usize = 16;
 /// segment instead of sixteen: the 47-point airfoil of a Mini 6.50 rudder
 /// went from ~1,500 edges to a few hundred, and the union of its extrusions
 /// from seconds to milliseconds (cadbuildr/monorepo#1884).
-pub fn interpolate_spline_adaptive(pts: &[P2], mp: &MeshParams) -> Vec<P2> {
+/// Returns the points and the spans they were sampled from.
+pub fn interpolate_spline_adaptive(pts: &[P2], mp: &MeshParams) -> (Vec<P2>, Vec<Span>) {
     interpolate_spline_with(pts, |span| spline_span_steps(span, mp))
 }
 
@@ -415,7 +416,10 @@ pub fn bezier2(c0: P2, c1: P2, c2: P2, c3: P2, t: f64) -> P2 {
 
 /// The C2 cubic through `pts`, each span (as a cubic Bezier `[c0, c1, c2,
 /// c3]`) cut into `steps(span)` segments.
-fn interpolate_spline_with(pts: &[P2], steps: impl Fn([P2; 4]) -> usize) -> Vec<P2> {
+fn interpolate_spline_with(
+    pts: &[P2],
+    steps: impl Fn([P2; 4]) -> usize,
+) -> (Vec<P2>, Vec<Span>) {
     let mut p: Vec<P2> = Vec::new();
     for q in pts {
         if p.last()
@@ -426,7 +430,7 @@ fn interpolate_spline_with(pts: &[P2], steps: impl Fn([P2; 4]) -> usize) -> Vec<
     }
     let n = p.len().saturating_sub(1);
     if n < 1 {
-        return p;
+        return (p, Vec::new());
     }
     let h: Vec<f64> = (0..n)
         .map(|i| (p[i + 1].x - p[i].x).hypot(p[i + 1].y - p[i].y))
@@ -484,6 +488,7 @@ fn interpolate_spline_with(pts: &[P2], steps: impl Fn([P2; 4]) -> usize) -> Vec<
         );
     }
     let mut out = vec![p[0]];
+    let mut spans = Vec::with_capacity(n);
     for i in 0..n {
         let s = h[i] / 3.0;
         let c0 = p[i];
@@ -497,16 +502,20 @@ fn interpolate_spline_with(pts: &[P2], steps: impl Fn([P2; 4]) -> usize) -> Vec<
         };
         let c3 = p[i + 1];
         let per_span = steps([c0, c1, c2, c3]).max(1);
+        spans.push(Span {
+            ctrl: [c0, c1, c2, c3],
+            steps: per_span,
+        });
         for k in 1..=per_span {
             out.push(bezier2(c0, c1, c2, c3, k as f64 / per_span as f64));
         }
     }
-    out
+    (out, spans)
 }
 
 /// Discretize an arc from `a` to `b` whose midpoint is offset perpendicular to
 /// the chord by `bulge`. Returns the interior points (endpoints excluded).
-fn discretize_arc(a: P2, b: P2, bulge: f64, mp: &MeshParams) -> Vec<P2> {
+pub fn discretize_arc(a: P2, b: P2, bulge: f64, mp: &MeshParams) -> Vec<P2> {
     let chord_mid = P2 {
         x: (a.x + b.x) * 0.5,
         y: (a.y + b.y) * 0.5,
@@ -768,7 +777,7 @@ mod spline_sampling_tests {
         let pts = naca0012();
         let mp = MeshParams::default();
         let fixed = interpolate_spline(&pts, SPLINE_MAX_PER_SPAN);
-        let adaptive = interpolate_spline_adaptive(&pts, &mp);
+        let adaptive = interpolate_spline_adaptive(&pts, &mp).0;
         assert_eq!(fixed.len(), (pts.len() - 1) * SPLINE_MAX_PER_SPAN + 1);
         // At most a circle's worth of segments plus one per span, a fraction of 16 a span.
         assert!(adaptive.len() <= 64 + pts.len() * 2, "{} samples", adaptive.len());
@@ -784,6 +793,6 @@ mod spline_sampling_tests {
     #[test]
     fn straight_spans_get_one_segment() {
         let pts: Vec<P2> = (0..10).map(|i| P2 { x: i as f64 * 10.0, y: 0.0 }).collect();
-        assert_eq!(interpolate_spline_adaptive(&pts, &MeshParams::default()).len(), pts.len());
+        assert_eq!(interpolate_spline_adaptive(&pts, &MeshParams::default()).0.len(), pts.len());
     }
 }

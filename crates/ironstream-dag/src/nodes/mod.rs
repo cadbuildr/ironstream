@@ -20,6 +20,7 @@ mod curves;
 mod curves_extra;
 mod edits;
 mod geom_helpers;
+mod loft_match;
 mod loft_sheet;
 mod misc;
 pub mod sheet_metal;
@@ -242,8 +243,10 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
                 .filter_map(|p| state.points2d.get(p).copied())
                 .collect();
             if pts.len() >= 2 {
-                let pts = interpolate_spline_adaptive(&pts, &state.mesh_params);
-                state.curves.insert(id.to_string(), Curve2::Poly { pts });
+                let (pts, spans) = interpolate_spline_adaptive(&pts, &state.mesh_params);
+                state
+                    .curves
+                    .insert(id.to_string(), Curve2::Poly { pts, spans });
             }
         }
         t if sheet_metal::handles(t) => sheet_metal::process(state, t, id, node),
@@ -1879,6 +1882,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         return;
     }
     let mut sections: Vec<Vec<Pnt>> = Vec::new();
+    let mut drawn: Vec<(String, Trsf)> = Vec::new();
     for (i, sid) in shape_ids.iter().enumerate() {
         let plane = if i < sketch_ids.len() {
             resolve_section_plane(state, &sketch_ids[i])
@@ -1888,12 +1892,16 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         if let Some(pts) = resolve_shape_loop(state, sid, &plane) {
             if pts.len() >= 3 {
                 sections.push(pts);
+                drawn.push((sid.clone(), plane));
             }
         }
     }
     if sections.len() < 2 {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
+    }
+    if let Some(matched) = loft_match::matched_loops(state, &drawn) {
+        sections = matched;
     }
     if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
         let t = edits_part_trsf(state, id);

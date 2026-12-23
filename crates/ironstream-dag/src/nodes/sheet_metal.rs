@@ -3083,7 +3083,7 @@ fn profile_edges(state: &State, shape: &str, plane: &Trsf) -> R<Vec<super::sm_lo
                     .normalized();
                 out.push(Edge::Arc { c, ex, ey, r, sweep });
             }
-            Curve2::Poly { pts } => {
+            Curve2::Poly { pts, .. } => {
                 for s in pts.windows(2) {
                     out.push(Edge::Line(w([s[0].x, s[0].y]), w([s[1].x, s[1].y])));
                 }
