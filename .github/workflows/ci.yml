@@ -11,6 +11,6 @@ jobs:
       - run: |
           cd crates/ironstream-wasm && cargo build --release --target wasm32-unknown-unknown 2>&1 | tail -3
           cargo install -q wasm-bindgen-cli --version 0.2.126 --locked
-          wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/ironstream_wasm.wasm; git rev-parse HEAD; sha256sum pkg/*.wasm
+          wasm-bindgen --remove-name-section --target web --out-dir pkg target/wasm32-unknown-unknown/release/ironstream_wasm.wasm; git rev-parse HEAD; sha256sum pkg/*.wasm
       - uses: actions/upload-artifact@v4
         with: { name: wasm-bindgen-pkg, path: crates/ironstream-wasm/pkg, retention-days: 7 }
