@@ -8,7 +8,7 @@
 //! at height z is the airfoil of the thickness at z, so the expected volume
 //! and skin come from the NACA formula, not from the kernel.
 
-use ironstream::prelude::{MeshParams, TriMesh};
+use ironstream::prelude::{MeshParams, Pnt, TriMesh};
 use ironstream_dag::{compile, dag::CompilerInputDag};
 use serde_json::{json, Map, Value};
 use std::f64::consts::PI;
@@ -190,9 +190,9 @@ fn a_wing_keeps_its_volume_and_skin_at_every_tolerance() {
     let expected = AREA * mean * CHORD * CHORD * STEP * (THICK.len() - 1) as f64;
     for ruled in [true, false] {
         for (tol, angle, volume_off, skin_off) in [
-            (0.0, 0.1, 0.003, 0.35),
-            (1.0, 0.1, 0.003, 0.35),
-            (0.05, 0.1, 0.003, 0.35),
+            (0.0, 0.1, 0.005, 0.35),
+            (1.0, 0.1, 0.005, 0.35),
+            (0.05, 0.1, 0.005, 0.35),
             (0.0, 0.5, 0.02, 1.5),
         ] {
             let what = format!("ruled {ruled}, tolerance {tol}, angle {angle}");
@@ -236,4 +236,92 @@ fn a_cone_between_circles_of_different_segment_counts() {
     let expected = PI * h / 3.0 * (a * a + a * b + b * b);
     let off = m.volume() / expected - 1.0;
     assert!(off.abs() < 0.002, "volume off by {off:.4}");
+}
+
+fn bounds(t: &[Pnt; 3]) -> ([f64; 3], [f64; 3]) {
+    let at = |f: fn(f64, f64) -> f64| {
+        [
+            f(f(t[0].x, t[1].x), t[2].x),
+            f(f(t[0].y, t[1].y), t[2].y),
+            f(f(t[0].z, t[1].z), t[2].z),
+        ]
+    };
+    (at(f64::min), at(f64::max))
+}
+
+/// Edges that pass through the inside of a triangle.
+fn walls_through_walls(m: &TriMesh) -> usize {
+    let tris: Vec<_> = m.tris.iter().map(|t| t.map(|i| m.verts[i])).collect();
+    let mut hits = 0;
+    for [a, b, c] in &tris {
+        let (u, w) = (*b - *a, *c - *a);
+        let n = u.cross(w);
+        let (nn, eps) = (n.dot(n), 1e-6);
+        let (lo, hi) = bounds(&[*a, *b, *c]);
+        for t in &tris {
+            let (l, h) = bounds(t);
+            if (0..3).any(|k| l[k] > hi[k] || h[k] < lo[k]) {
+                continue;
+            }
+            for k in 0..3 {
+                let (p, q) = (t[k] - *a, t[(k + 1) % 3] - *a);
+                let (dp, dq) = (p.dot(n), q.dot(n));
+                if dp.min(dq) > -eps * nn.sqrt() || dp.max(dq) < eps * nn.sqrt() {
+                    continue;
+                }
+                let h = p + (q - p) * (dp / (dp - dq));
+                let (s, r) = (h.cross(w).dot(n) / nn, u.cross(h).dot(n) / nn);
+                hits += usize::from(s > eps && r > eps && s + r < 1.0 - eps);
+            }
+        }
+    }
+    hits
+}
+
+/// A thin arch, outside and inside each a spline, that goes from low and wide
+/// to tall and narrow and back: its walls must not pass through each other,
+/// however coarse the mesh.
+#[test]
+fn the_walls_of_a_thin_shell_do_not_cross() {
+    const WALL: f64 = 1.5;
+    let arch = |a: f64, b: f64| -> Box<dyn Fn(&mut Dag) -> String> {
+        Box::new(move |d| {
+            // half an ellipse, from the +x end round to the -x end
+            let mut side = |a: f64, b: f64| -> Vec<String> {
+                (0..9)
+                    .map(|k| PI * k as f64 / 8.0)
+                    .map(|w| d.point([a * w.cos(), b * w.sin()]))
+                    .collect()
+            };
+            let (out, mut back) = (side(a, b), side(a - WALL, b - WALL));
+            back.reverse();
+            let (e1, e2) = (
+                json!({"p1": out[8], "p2": back[0]}),
+                json!({"p1": back[8], "p2": out[0]}),
+            );
+            let edges = [
+                d.node("Spline", json!({}), json!({ "points": out })),
+                d.node("Line", json!({}), e1),
+                d.node("Spline", json!({}), json!({ "points": back })),
+                d.node("Line", json!({}), e2),
+            ];
+            d.node(
+                "CustomClosedShape",
+                json!({}),
+                json!({ "primitives": edges }),
+            )
+        })
+    };
+    let sections = [
+        (0.0, arch(260.0, 120.0)),
+        (150.0, arch(140.0, 320.0)),
+        (300.0, arch(260.0, 120.0)),
+    ];
+    for ruled in [true, false] {
+        for angle in [0.5, 0.3, 0.2, 0.1] {
+            let m = loft(&sections, ruled, MeshParams::from_tolerances(0.0, angle));
+            let hits = walls_through_walls(&m);
+            assert_eq!(hits, 0, "ruled {ruled}, angle {angle}");
+        }
+    }
 }

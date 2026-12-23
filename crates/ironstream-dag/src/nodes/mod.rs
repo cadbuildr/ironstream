@@ -1509,9 +1509,17 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
         let (s0, s1) = (&w[0], &w[1]);
         for i in 0..n {
             let j = (i + 1) % n;
-            // CCW sections about the ascent: (v00, v11, v10), (v00, v01, v11)
-            m.push_triangle(s0[i], s1[j], s1[i]);
-            m.push_triangle(s0[i], s0[j], s1[j]);
+            // CCW sections about the ascent, each patch split along its shorter
+            // diagonal: the same way on both sides of a thin wall, which run in
+            // opposite senses. Split by index, a twisted patch bulged through
+            // the one behind it.
+            if s0[j].distance(s1[i]) < s0[i].distance(s1[j]) * (1.0 - 1e-9) {
+                m.push_triangle(s0[i], s0[j], s1[i]);
+                m.push_triangle(s0[j], s1[j], s1[i]);
+            } else {
+                m.push_triangle(s0[i], s1[j], s1[i]);
+                m.push_triangle(s0[i], s0[j], s1[j]);
+            }
         }
     }
     // caps: first faces back along the loft, last faces forward
