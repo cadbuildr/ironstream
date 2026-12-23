@@ -148,27 +148,65 @@ pub fn merge_coplanar(m: &TriMesh) -> TriMesh {
             }
         }
     }
-    let shared2: Vec<bool> = touch
+    let mut shared2: Vec<bool> = touch
         .iter()
         .zip(&straight)
         .map(|(e, &st)| e.2 == 2 && st)
         .collect();
+    // Both faces have to drop a shared vertex: when only one does (the other
+    // is too small to merge, or cannot be re-triangulated) it would hang on
+    // the first one's edge. Such vertices stay, and the faces that dropped
+    // them are done again.
+    let mut scratch = Scratch::new(m.verts.len());
+    let mut merged: Vec<Option<Vec<[usize; 3]>>> = vec![None; groups.len()];
+    let mut dropped: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    let mut dropped_by = vec![0u8; m.verts.len()];
+    // the last re-triangulation (counted by `turn`) that used the vertex
+    let mut kept = vec![0usize; m.verts.len()];
+    let mut turn = 0;
+    let mut todo: Vec<usize> = (0..groups.len())
+        .filter(|&gi| groups[gi].len() >= 3 && planes[groups[gi][0]].is_some())
+        .collect();
+    while !todo.is_empty() {
+        for &gi in &todo {
+            let g = &groups[gi];
+            for v in std::mem::take(&mut dropped[gi]) {
+                dropped_by[v] -= 1;
+            }
+            let n = planes[g[0]].unwrap().0;
+            merged[gi] = retriangulate(m, g, n, &vuse, &shared2, &flags, &mut scratch)
+                .filter(|tris| tris.len() < g.len());
+            scratch.clear(m, g);
+            let Some(tris) = &merged[gi] else { continue };
+            turn += 1;
+            for &v in tris.iter().flatten() {
+                kept[v] = turn;
+            }
+            for &v in g.iter().flat_map(|&ti| &m.tris[ti]) {
+                if shared2[v] && kept[v] != turn {
+                    kept[v] = turn; // count it once
+                    dropped_by[v] += 1;
+                    dropped[gi].push(v);
+                }
+            }
+        }
+        todo = (0..groups.len())
+            .filter(|&gi| dropped[gi].iter().any(|&v| dropped_by[v] == 1))
+            .collect();
+        for &v in todo.iter().flat_map(|&gi| &dropped[gi]) {
+            if dropped_by[v] == 1 {
+                shared2[v] = false;
+            }
+        }
+    }
     let mut out = TriMesh {
         verts: m.verts.clone(),
         tris: Vec::with_capacity(nt),
     };
-    let mut scratch = Scratch::new(m.verts.len());
-    for g in groups {
-        if g.len() < 3 || planes[g[0]].is_none() {
-            out.tris.extend(g.iter().map(|&i| m.tris[i]));
-            continue;
-        }
-        let n = planes[g[0]].unwrap().0;
-        let merged = retriangulate(m, &g, n, &vuse, &shared2, &flags, &mut scratch);
-        scratch.clear(m, &g);
+    for (g, merged) in groups.iter().zip(merged) {
         match merged {
-            Some(tris) if tris.len() < g.len() => out.tris.extend(tris),
-            _ => out.tris.extend(g.iter().map(|&i| m.tris[i])),
+            Some(tris) => out.tris.extend(tris),
+            None => out.tris.extend(g.iter().map(|&i| m.tris[i])),
         }
     }
     compact(out)

@@ -378,6 +378,13 @@ impl Tree {
         Tree { root, lo, hi, inverted: false }
     }
 
+    /// Whether the bounds of the two solids meet.
+    fn touches(&self, o: &Tree) -> bool {
+        let ext = (0..3).map(|k| self.hi[k] - self.lo[k]).fold(0.0, f64::max);
+        let eps = 1.0e-6 * ext.max(1.0);
+        (0..3).all(|k| self.lo[k] <= o.hi[k] + eps && o.lo[k] <= self.hi[k] + eps)
+    }
+
     fn invert(&mut self) {
         self.root.invert();
         self.inverted = !self.inverted;
@@ -513,47 +520,65 @@ pub fn subtract(a: &TriMesh, b: &TriMesh) -> TriMesh {
     })
 }
 
-/// A ∪ B₁ ∪ … ∪ Bₙ for tools whose bounding boxes are pairwise disjoint.
+/// The part of tool `i`'s boundary (`polys`) outside every other tool. Faces
+/// two tools share stay with the first one.
+fn outside_other_tools(i: usize, mut polys: Vec<Polygon>, trees: &[Tree]) -> Vec<Polygon> {
+    for (j, t) in trees.iter().enumerate() {
+        if j == i || !trees[i].touches(t) {
+            continue;
+        }
+        polys = t.clip(polys);
+        if j < i {
+            polys = flipped(t.clip(flipped(polys)));
+        }
+    }
+    polys
+}
+
+/// A ∪ B₁ ∪ … ∪ Bₙ in one step; the tools may overlap.
 ///
-/// One small tree per tool instead of one tree over all of them: a single
-/// tree over n scattered tools picks splitting planes that slice through
-/// every other tool and through A's large faces, so its cost grows with n²
-/// and fragments A. Here each tool's tree culls by its own AABB, so A's
-/// polygons only meet the planes of the tools they actually touch. Correct
-/// only when no two tools overlap (the caller groups them so).
+/// One tree per operand, each as given: every boundary is clipped by the
+/// others' own trees, never by a union made on the way. A chain of unions cuts
+/// the fragments of the one before, and where many bodies meet (struts at a
+/// node) their needles pile up until the surface tears. One small tree per
+/// tool also beats a single tree over all of them, whose planes slice through
+/// every other tool and A's large faces: here each tree culls by its own box,
+/// so A's polygons only meet the planes of the tools they touch.
 pub fn union_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
     let pa = mesh_to_polygons(a);
     let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
     run_csg(move || {
         let ta = Tree::new(&pa);
+        let trees: Vec<Tree> = pbs.iter().map(|pb| Tree::new(pb)).collect();
         let mut a1 = pa;
         let mut out = Vec::new();
-        for pb in pbs {
-            let tb = Tree::new(&pb);
-            a1 = tb.clip(a1);
+        for (i, pb) in pbs.into_iter().enumerate() {
+            a1 = trees[i].clip(a1);
             let b1 = ta.clip(pb);
-            out.extend(flipped(ta.clip(flipped(b1))));
+            let b1 = flipped(ta.clip(flipped(b1)));
+            out.extend(outside_other_tools(i, b1, &trees));
         }
         a1.extend(out);
         polygons_to_mesh(&a1)
     })
 }
 
-/// A \ (B₁ ∪ … ∪ Bₙ) for tools whose bounding boxes are pairwise disjoint;
-/// see [`union_many`] for why the tools get one tree each.
+/// A \ (B₁ ∪ … ∪ Bₙ) in one step; the tools may overlap. See [`union_many`]
+/// for why every operand keeps its own tree.
 pub fn subtract_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
     let pa = mesh_to_polygons(a);
     let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
     run_csg(move || {
         let mut ta = Tree::new(&pa);
         ta.invert();
+        let trees: Vec<Tree> = pbs.iter().map(|pb| Tree::new(pb)).collect();
         let mut a1 = flipped(pa);
         let mut out = Vec::new();
-        for pb in pbs {
-            let tb = Tree::new(&pb);
-            a1 = tb.clip(a1);
+        for (i, pb) in pbs.into_iter().enumerate() {
+            a1 = trees[i].clip(a1);
             let b1 = ta.clip(pb);
-            out.extend(flipped(ta.clip(flipped(b1))));
+            let b1 = flipped(ta.clip(flipped(b1)));
+            out.extend(outside_other_tools(i, b1, &trees));
         }
         a1.extend(out);
         polygons_to_mesh(&flipped(a1))
@@ -636,5 +661,50 @@ mod tests {
             .clone();
         let i = intersect(&a, &b).welded(1e-6);
         assert!((i.volume() - 1.0).abs() < 1e-6, "vol={}", i.volume());
+    }
+
+    /// Boxes over a unit grid: volume and closed surface of tools that
+    /// overlap, share faces and nest, in every order.
+    #[test]
+    fn many_overlapping_tools_in_one_step() {
+        let b = |x: f64, y: f64, z: f64, dx: f64, dy: f64, dz: f64| {
+            make_box(Pnt::new(x, y, z), dx, dy, dz).mesh().clone()
+        };
+        let boxes = [
+            ([0, 0, 0], [6, 6, 6]),
+            ([4, 1, 1], [5, 3, 3]),
+            ([7, 1, 1], [4, 3, 5]), // shares faces with the one before
+            ([5, 2, 0], [2, 6, 4]),
+            ([1, 1, 1], [2, 2, 2]), // inside the first
+            ([6, 0, 0], [2, 2, 6]), // stands on a face of the first
+        ];
+        let inside = |c: [i32; 3], (o, d): &([i32; 3], [i32; 3])| {
+            (0..3).all(|k| c[k] >= o[k] && c[k] < o[k] + d[k])
+        };
+        let cells = |keep: &dyn Fn([i32; 3]) -> bool| {
+            let r = 0..12;
+            r.clone()
+                .flat_map(|x| r.clone().map(move |y| (x, y)))
+                .flat_map(|(x, y)| r.clone().map(move |z| [x, y, z]))
+                .filter(|c| keep(*c))
+                .count() as f64
+        };
+        let mesh = |(o, d): &([i32; 3], [i32; 3])| {
+            let f = |v: i32| f64::from(v);
+            b(f(o[0]), f(o[1]), f(o[2]), f(d[0]), f(d[1]), f(d[2]))
+        };
+        for shift in 0..boxes.len() {
+            let mut order = boxes;
+            order.rotate_left(shift);
+            let meshes: Vec<TriMesh> = order.iter().map(mesh).collect();
+            let tools: Vec<&TriMesh> = meshes[1..].iter().collect();
+            let all = cells(&|c| order.iter().any(|b| inside(c, b)));
+            let v = union_many(&meshes[0], &tools).signed_volume();
+            assert!((v - all).abs() < 1e-6, "union, shift {shift}: {v}, not {all}");
+            let left =
+                cells(&|c| inside(c, &order[0]) && !order[1..].iter().any(|b| inside(c, b)));
+            let v = subtract_many(&meshes[0], &tools).signed_volume();
+            assert!((v - left).abs() < 1e-6, "cut, shift {shift}: {v}, not {left}");
+        }
     }
 }
