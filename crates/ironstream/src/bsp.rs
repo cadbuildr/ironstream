@@ -17,7 +17,9 @@ use crate::mesh::TriMesh;
 
 /// Plane classification tolerance. Coarser than `gp::EPS` because it gates the
 /// front/back/spanning decision on tessellated, slightly noisy geometry.
-const PLANE_EPS: f64 = 1.0e-7;
+/// Every boolean takes it as an argument: [`crate::brep_algo_api`] tries
+/// another when a result does not close.
+pub const PLANE_EPS: f64 = 1.0e-7;
 
 const COPLANAR: u8 = 0;
 const FRONT: u8 = 1;
@@ -28,17 +30,19 @@ const SPANNING: u8 = 3;
 struct Plane {
     n: Pnt,
     w: f64,
+    /// Points this close count as on the plane.
+    eps: f64,
 }
 
 impl Plane {
-    fn from_points(a: Pnt, b: Pnt, c: Pnt) -> Option<Plane> {
+    fn from_points(a: Pnt, b: Pnt, c: Pnt, eps: f64) -> Option<Plane> {
         let n = (b - a).cross(c - a);
         let len = n.norm();
         if len < 1.0e-12 {
             return None; // degenerate triangle
         }
         let n = n * (1.0 / len);
-        Some(Plane { n, w: n.dot(a) })
+        Some(Plane { n, w: n.dot(a), eps })
     }
 
     fn flip(&mut self) {
@@ -75,9 +79,9 @@ fn split_owned(
     let mut ty = 0u8;
     for v in &poly.verts {
         let t = plane.n.dot(*v) - plane.w;
-        ty |= if t < -PLANE_EPS {
+        ty |= if t < -plane.eps {
             BACK
-        } else if t > PLANE_EPS {
+        } else if t > plane.eps {
             FRONT
         } else {
             COPLANAR
@@ -111,9 +115,9 @@ fn split_polygon(
     let mut types = Vec::with_capacity(poly.verts.len());
     for v in &poly.verts {
         let t = plane.n.dot(*v) - plane.w;
-        let ty = if t < -PLANE_EPS {
+        let ty = if t < -plane.eps {
             BACK
-        } else if t > PLANE_EPS {
+        } else if t > plane.eps {
             FRONT
         } else {
             COPLANAR
@@ -204,9 +208,9 @@ fn choose_splitter(polygons: &[Polygon]) -> Plane {
             let mut ty = 0u8;
             for v in &poly.verts {
                 let t = pl.n.dot(*v) - pl.w;
-                ty |= if t < -PLANE_EPS {
+                ty |= if t < -pl.eps {
                     BACK
-                } else if t > PLANE_EPS {
+                } else if t > pl.eps {
                     FRONT
                 } else {
                     COPLANAR
@@ -422,13 +426,13 @@ fn flipped(mut polys: Vec<Polygon>) -> Vec<Polygon> {
     polys
 }
 
-fn mesh_to_polygons(m: &TriMesh) -> Vec<Polygon> {
+fn mesh_to_polygons(m: &TriMesh, eps: f64) -> Vec<Polygon> {
     let mut out = Vec::with_capacity(m.tris.len());
     for t in &m.tris {
         let a = m.verts[t[0]];
         let b = m.verts[t[1]];
         let c = m.verts[t[2]];
-        if let Some(plane) = Plane::from_points(a, b, c) {
+        if let Some(plane) = Plane::from_points(a, b, c, eps) {
             out.push(Polygon {
                 verts: vec![a, b, c],
                 plane,
@@ -492,8 +496,8 @@ where
 /// the other's tree, the second pass with flipped polygons drops the duplicate
 /// of coincident same-facing faces, and the results are concatenated instead
 /// of being re-split into one merged tree.
-pub fn union(a: &TriMesh, b: &TriMesh) -> TriMesh {
-    let (pa, pb) = (mesh_to_polygons(a), mesh_to_polygons(b));
+pub fn union(a: &TriMesh, b: &TriMesh, eps: f64) -> TriMesh {
+    let (pa, pb) = (mesh_to_polygons(a, eps), mesh_to_polygons(b, eps));
     run_csg(move || {
         let ta = Tree::new(&pa);
         let tb = Tree::new(&pb);
@@ -506,8 +510,8 @@ pub fn union(a: &TriMesh, b: &TriMesh) -> TriMesh {
 }
 
 /// A \ B (`BRepAlgoAPI_Cut`).
-pub fn subtract(a: &TriMesh, b: &TriMesh) -> TriMesh {
-    let (pa, pb) = (mesh_to_polygons(a), mesh_to_polygons(b));
+pub fn subtract(a: &TriMesh, b: &TriMesh, eps: f64) -> TriMesh {
+    let (pa, pb) = (mesh_to_polygons(a, eps), mesh_to_polygons(b, eps));
     run_csg(move || {
         let mut ta = Tree::new(&pa);
         let tb = Tree::new(&pb);
@@ -544,9 +548,9 @@ fn outside_other_tools(i: usize, mut polys: Vec<Polygon>, trees: &[Tree]) -> Vec
 /// tool also beats a single tree over all of them, whose planes slice through
 /// every other tool and A's large faces: here each tree culls by its own box,
 /// so A's polygons only meet the planes of the tools they touch.
-pub fn union_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
-    let pa = mesh_to_polygons(a);
-    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
+pub fn union_many(a: &TriMesh, tools: &[&TriMesh], eps: f64) -> TriMesh {
+    let pa = mesh_to_polygons(a, eps);
+    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b, eps)).collect();
     run_csg(move || {
         let ta = Tree::new(&pa);
         let trees: Vec<Tree> = pbs.iter().map(|pb| Tree::new(pb)).collect();
@@ -565,9 +569,9 @@ pub fn union_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
 
 /// A \ (B₁ ∪ … ∪ Bₙ) in one step; the tools may overlap. See [`union_many`]
 /// for why every operand keeps its own tree.
-pub fn subtract_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
-    let pa = mesh_to_polygons(a);
-    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b)).collect();
+pub fn subtract_many(a: &TriMesh, tools: &[&TriMesh], eps: f64) -> TriMesh {
+    let pa = mesh_to_polygons(a, eps);
+    let pbs: Vec<Vec<Polygon>> = tools.iter().map(|b| mesh_to_polygons(b, eps)).collect();
     run_csg(move || {
         let mut ta = Tree::new(&pa);
         ta.invert();
@@ -586,8 +590,8 @@ pub fn subtract_many(a: &TriMesh, tools: &[&TriMesh]) -> TriMesh {
 }
 
 /// A ∩ B (`BRepAlgoAPI_Common`).
-pub fn intersect(a: &TriMesh, b: &TriMesh) -> TriMesh {
-    let (pa, pb) = (mesh_to_polygons(a), mesh_to_polygons(b));
+pub fn intersect(a: &TriMesh, b: &TriMesh, eps: f64) -> TriMesh {
+    let (pa, pb) = (mesh_to_polygons(a, eps), mesh_to_polygons(b, eps));
     run_csg(move || {
         let mut ta = Tree::new(&pa);
         let mut tb = Tree::new(&pb);
@@ -613,7 +617,7 @@ mod tests {
         let b = make_box(Pnt::new(5.0, 0.0, 0.0), 1.0, 1.0, 1.0)
             .mesh()
             .clone();
-        let u = union(&a, &b).welded(1e-6);
+        let u = union(&a, &b, PLANE_EPS).welded(1e-6);
         assert!((u.volume() - 2.0).abs() < 1e-6, "vol={}", u.volume());
     }
 
@@ -625,7 +629,7 @@ mod tests {
         // to volume / bbox / voxel IOU.
         let a = make_box(Pnt::origin(), 2.0, 2.0, 2.0).mesh().clone();
         let b = make_box(Pnt::origin(), 1.0, 2.0, 2.0).mesh().clone();
-        let d = subtract(&a, &b).welded(1e-6);
+        let d = subtract(&a, &b, PLANE_EPS).welded(1e-6);
         assert!((d.volume() - 4.0).abs() < 1e-6, "vol={}", d.volume());
     }
 
@@ -642,7 +646,7 @@ mod tests {
             crate::brep_prim_api::MeshParams::default(),
         );
         tool.transform(&crate::gp::Trsf::translation(Pnt::new(0.0, 0.0, -5.0)));
-        let d = subtract(&a, tool.mesh()).welded(1e-6);
+        let d = subtract(&a, tool.mesh(), PLANE_EPS).welded(1e-6);
         let expected = 1000.0 - std::f64::consts::PI * 4.0 * 10.0;
         let ratio = d.volume() / expected;
         assert!(
@@ -659,7 +663,7 @@ mod tests {
         let b = make_box(Pnt::new(1.0, 1.0, 1.0), 2.0, 2.0, 2.0)
             .mesh()
             .clone();
-        let i = intersect(&a, &b).welded(1e-6);
+        let i = intersect(&a, &b, PLANE_EPS).welded(1e-6);
         assert!((i.volume() - 1.0).abs() < 1e-6, "vol={}", i.volume());
     }
 

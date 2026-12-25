@@ -42,6 +42,39 @@ fn post_boolean(m: TriMesh) -> TriMesh {
     r.without_slits(size * SLIT_WIDTH).without_folds()
 }
 
+/// Plane tolerances a boolean tries, in order. The first suits nearly every
+/// model. Where faces almost coincide (a fillet running out into its face, two
+/// walls a hair apart) it can take a point for lying on a plane that a
+/// neighbouring polygon says it is off, and the result tears; a finer or a
+/// coarser one then usually agrees with itself.
+const EPS_TRIES: [f64; 4] = [bsp::PLANE_EPS, 1e-9, 1e-6, 1e-8];
+
+/// Run a boolean and check what comes out: the surface must be closed and its
+/// volume within `range`, which the operands' volumes give. A result that
+/// fails is tried again with the next tolerance; if none passes, the one
+/// nearest to closed is kept. `operands` that are open themselves are not
+/// worth another try.
+fn checked(operands: &[&TriMesh], range: (f64, f64), run: impl Fn(f64) -> TriMesh) -> TriMesh {
+    let slack = 1e-6 * range.1.abs().max(range.0.abs());
+    let mut best: Option<((bool, usize), TriMesh)> = None;
+    for (i, &eps) in EPS_TRIES.iter().enumerate() {
+        let m = post_boolean(run(eps));
+        let v = m.signed_volume();
+        let off = !(v >= range.0 - slack && v <= range.1 + slack);
+        let fault = (off, m.torn_edge_count(WELD_TOL));
+        if fault == (false, 0) {
+            return m;
+        }
+        if best.as_ref().map_or(true, |(f, _)| fault < *f) {
+            best = Some((fault, m));
+        }
+        if i == 0 && operands.iter().any(|o| o.torn_edge_count(WELD_TOL) > 0) {
+            break;
+        }
+    }
+    best.expect("at least one try").1
+}
+
 /// Do two solids' bounding boxes overlap (with a small margin)? If not, their
 /// boundaries cannot intersect, so a union is just a concatenation of meshes.
 fn bboxes_overlap(a: &Solid, b: &Solid) -> bool {
@@ -116,12 +149,14 @@ pub fn fuse(a: &Solid, b: &Solid) -> Solid {
     // cheap append, which is what makes drilling N holes (fuse the tools, then
     // one cut) scale instead of fragmenting the mesh on every step.
     let disjoint = !bboxes_overlap(a, b);
+    let (ma, mb) = (a.mesh(), b.mesh());
     let m = if disjoint {
-        concat_meshes(a.mesh(), b.mesh())
+        post_boolean(concat_meshes(ma, mb))
     } else {
-        bsp::union(a.mesh(), b.mesh())
+        let (va, vb) = (ma.signed_volume(), mb.signed_volume());
+        checked(&[ma, mb], (va.max(vb), va + vb), |eps| bsp::union(ma, mb, eps))
     };
-    let mut out = Solid::from_mesh(post_boolean(m));
+    let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
     out.merge_hints_from(b);
     // disjoint solids' B-reps concatenate exactly (a BSolid may be multi-shell)
@@ -149,8 +184,10 @@ pub fn cut(a: &Solid, b: &Solid) -> Solid {
             return out;
         }
     }
-    let m = bsp::subtract(a.mesh(), b.mesh());
-    let mut out = Solid::from_mesh(post_boolean(m));
+    let (ma, mb) = (a.mesh(), b.mesh());
+    let (va, vb) = (ma.signed_volume(), mb.signed_volume());
+    let m = checked(&[ma, mb], ((va - vb).max(0.0), va), |eps| bsp::subtract(ma, mb, eps));
+    let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
     out.merge_hints_from(b);
     out
@@ -206,8 +243,10 @@ pub fn common(a: &Solid, b: &Solid) -> Solid {
     if a.is_empty() || b.is_empty() {
         return Solid::empty();
     }
-    let m = bsp::intersect(a.mesh(), b.mesh());
-    let mut out = Solid::from_mesh(post_boolean(m));
+    let (ma, mb) = (a.mesh(), b.mesh());
+    let (va, vb) = (ma.signed_volume(), mb.signed_volume());
+    let m = checked(&[ma, mb], (0.0, va.min(vb)), |eps| bsp::intersect(ma, mb, eps));
+    let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
     out.merge_hints_from(b);
     out
@@ -231,8 +270,12 @@ pub fn fuse_all(solids: &[Solid]) -> Solid {
     if pairwise_disjoint(&boxes) {
         return concat_disjoint(&items);
     }
-    let meshes: Vec<&TriMesh> = items[1..].iter().map(|t| t.mesh()).collect();
-    let mut fused = Solid::from_mesh(post_boolean(bsp::union_many(items[0].mesh(), &meshes)));
+    let meshes: Vec<&TriMesh> = items.iter().map(|t| t.mesh()).collect();
+    let volumes: Vec<f64> = meshes.iter().map(|m| m.signed_volume()).collect();
+    let range = (volumes.iter().copied().fold(0.0, f64::max), volumes.iter().sum());
+    let mut fused = Solid::from_mesh(checked(&meshes, range, |eps| {
+        bsp::union_many(meshes[0], &meshes[1..], eps)
+    }));
     for s in &items {
         fused.merge_hints_from(s);
     }
@@ -269,8 +312,14 @@ pub fn cut_all(a: &Solid, tools: &[Solid]) -> Solid {
         [] => a.clone(),
         [t] => cut(a, t),
         _ => {
-            let meshes: Vec<&TriMesh> = near.iter().map(|t| t.mesh()).collect();
-            let mut out = Solid::from_mesh(post_boolean(bsp::subtract_many(a.mesh(), &meshes)));
+            let mut meshes: Vec<&TriMesh> = near.iter().map(|t| t.mesh()).collect();
+            meshes.push(a.mesh());
+            let (body, cuts) = meshes.split_last().expect("the body was just added");
+            let va = body.signed_volume();
+            let removed: f64 = cuts.iter().map(|t| t.signed_volume()).sum();
+            let mut out = Solid::from_mesh(checked(&meshes, ((va - removed).max(0.0), va), |eps| {
+                bsp::subtract_many(body, cuts, eps)
+            }));
             out.merge_hints_from(a);
             for t in &near {
                 out.merge_hints_from(t);

@@ -1,0 +1,135 @@
+//! Measure one design for the kernel audit (`tools/audit`): what a reference
+//! kernel must agree with, and what must hold with no reference at all.
+//!
+//! usage: audit_part <dag.json> [--tilt] [--stl out.stl]
+//!
+//! Prints one JSON line: volume, area, centroid, bbox, `torn` (mesh edges not
+//! used once in each direction), `sliver` (needle triangles), `faces`/`edges`
+//! as the viewer draws them. `--tilt` turns and moves the root first: every
+//! number but the centroid and the box must stay the same.
+use ironstream::prelude::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    let mut dag: Value = serde_json::from_str(&std::fs::read_to_string(&a[1]).unwrap()).unwrap();
+    if a.iter().any(|x| x == "--tilt") {
+        tilt(&mut dag);
+    }
+    let text = dag.to_string();
+    let stl = a.iter().position(|x| x == "--stl").map(|i| a[i + 1].clone());
+    // booleans recurse deeply: the same 64 MB stack the wasm build has
+    let run = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || measure(&text, stl))
+        .unwrap()
+        .join();
+    match run {
+        Ok(v) => println!("{v}"),
+        Err(e) => {
+            let why = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+            println!("{}", json!({ "crash": why.unwrap_or_default() }));
+        }
+    }
+}
+
+/// Place the root frame at an angle no feature of the design is aligned with.
+fn tilt(dag: &mut Value) {
+    let root = dag["rootNodeId"].as_str().unwrap().to_string();
+    let frame = dag["DAG"][&root]["deps"]["frame"].as_str().unwrap().to_string();
+    let p = &mut dag["DAG"][&frame]["params"];
+    p["quaternion"] = json!([0.8300635, 0.3131219, -0.1874103, 0.4210237]);
+    p["position"] = json!([13.7, -41.3, 27.9]);
+}
+
+fn measure(text: &str, stl: Option<String>) -> Value {
+    let t = std::time::Instant::now();
+    let r = match ironstream_dag::compile_json(text) {
+        Ok(r) => r,
+        Err(e) => return json!({ "crash": e }),
+    };
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    let mut all = TriMesh::new();
+    let (mut faces, mut edges) = (0u32, 0usize);
+    for p in &r.parts {
+        let m = p.solid.mesh();
+        for t in &m.tris {
+            all.push_triangle(m.verts[t[0]], m.verts[t[1]], m.verts[t[2]]);
+        }
+        let topo = ironstream::face_topology::face_topology(&p.solid);
+        faces += topo.face_count;
+        edges += topo.edges.len();
+    }
+    if all.tris.is_empty() {
+        return json!({ "ms": ms, "tris": 0, "errors": r.errors, "unsupported": r.unsupported });
+    }
+    let b = all.bbox();
+    let diag = (0..3).map(|k| (b.max[k] - b.min[k]).powi(2)).sum::<f64>().sqrt();
+    let o = Pnt::new(b.min[0], b.min[1], b.min[2]);
+    let (mut vol, mut area, mut c) = (0.0, 0.0, Pnt::new(0.0, 0.0, 0.0));
+    let (mut sliver, mut nan) = (0, 0);
+    for t in &all.tris {
+        let v = t.map(|i| all.verts[i] - o);
+        let n = (v[1] - v[0]).cross(v[2] - v[0]);
+        let six = v[0].dot(v[1].cross(v[2]));
+        if !six.is_finite() {
+            nan += 1;
+            continue;
+        }
+        vol += six / 6.0;
+        area += n.norm() / 2.0;
+        c = c + (v[0] + v[1] + v[2]) * (six / 24.0);
+        let long = (0..3).map(|k| (v[(k + 1) % 3] - v[k]).norm()).fold(0.0, f64::max);
+        if n.norm() < 1e-3 * long * long {
+            sliver += 1;
+        }
+    }
+    if vol.abs() > 1e-12 {
+        c = c * (1.0 / vol) + o;
+    }
+    let w = all.welded(1e-6 * diag);
+    let mut net: HashMap<(usize, usize), i32> = HashMap::new();
+    for t in &w.tris {
+        for k in 0..3 {
+            let (x, y) = (t[k], t[(k + 1) % 3]);
+            if x != y {
+                *net.entry((x.min(y), x.max(y))).or_insert(0) += if x < y { 1 } else { -1 };
+            }
+        }
+    }
+    let gap: f64 = net
+        .iter()
+        .filter(|(_, n)| **n != 0)
+        .map(|((x, y), _)| (w.verts[*x] - w.verts[*y]).norm())
+        .sum();
+    let torn = net.values().filter(|n| **n != 0).count();
+    if let Some(path) = stl {
+        std::fs::write(path, write_binary_stl_bytes(&all)).unwrap();
+    }
+    json!({
+        "ms": ms, "tris": all.tris.len(), "vol": vol, "area": area, "c": [c.x, c.y, c.z],
+        "bbox": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
+        "torn": torn, "gap": gap / diag, "sliver": sliver, "nan": nan,
+        "faces": faces, "edges": edges, "errors": r.errors, "unsupported": r.unsupported,
+    })
+}
+
+fn write_binary_stl_bytes(m: &TriMesh) -> Vec<u8> {
+    let mut out = vec![0u8; 80];
+    out.extend((m.tris.len() as u32).to_le_bytes());
+    for t in &m.tris {
+        out.extend([0u8; 12]);
+        for &i in t {
+            let v = m.verts[i];
+            for x in [v.x, v.y, v.z] {
+                out.extend((x as f32).to_le_bytes());
+            }
+        }
+        out.extend([0u8; 2]);
+    }
+    out
+}

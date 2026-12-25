@@ -950,6 +950,7 @@ fn line_edge(a: Pnt, b: Pnt) -> features::Edge {
         center: z,
         axis: z,
         radius: 0.0,
+        facets: Vec::new(),
     }
 }
 
