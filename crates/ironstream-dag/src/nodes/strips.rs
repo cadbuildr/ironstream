@@ -1,0 +1,141 @@
+//! Which face each strip of a skinned solid belongs to.
+//!
+//! A revolve, loft or sweep makes one face per curve of its profile. The
+//! builders record that (`SmoothPatch`), so that the viewer does not have to
+//! guess it from the angles between facets: a spline sampled where it bends
+//! has facets of very different widths, and the guess cut it into strips.
+
+use ironstream::prelude::*;
+use ironstream::smooth_patch::SmoothPatch;
+
+use super::geom_helpers::{CurveKind, LoopCurve};
+use super::loft_sheet::smooth_joint;
+
+/// A path or outline turning by more than this (degrees) has a corner there.
+const CORNER_DEG: f64 = 30.0;
+
+/// The faces of a skin through section loops.
+pub struct SkinFaces {
+    /// Face of each edge of the first section.
+    pub column: Vec<u32>,
+    /// Which stretch of the skin each gap between two sections is on; past its
+    /// end, the first.
+    row: Vec<u32>,
+    count: u32,
+}
+
+impl SkinFaces {
+    /// One face per curve of `loop_`; straight edges that are facets of one
+    /// curve (a circle drawn as a polygon) share theirs.
+    pub fn new(loop_: &[Pnt], curves: &[LoopCurve]) -> Option<Self> {
+        if loop_.len() != curves.len() || curves.is_empty() {
+            return None;
+        }
+        let column = curve_faces(loop_, curves);
+        let count = column.iter().max()? + 1;
+        Some(SkinFaces {
+            column,
+            row: Vec::new(),
+            count,
+        })
+    }
+
+    pub fn with_rows(self, row: Vec<u32>) -> Self {
+        SkinFaces { row, ..self }
+    }
+
+    pub fn id(&self, row: usize, column: usize) -> u32 {
+        self.column[column] + self.count * self.row.get(row).copied().unwrap_or(0)
+    }
+
+    /// The faces of `features::skin(rings, true)`.
+    pub fn closed_skin(&self, rings: &[Vec<Pnt>]) -> SmoothPatch {
+        let mut tris = Vec::new();
+        for i in 0..rings.len() {
+            let (a, b) = (&rings[i], &rings[(i + 1) % rings.len()]);
+            for j in 0..a.len() {
+                let k = (j + 1) % a.len();
+                tris.push(([a[j], a[k], b[k]], self.id(i, j)));
+                tris.push(([a[j], b[k], b[j]], self.id(i, j)));
+            }
+        }
+        SmoothPatch::new(tris)
+    }
+}
+
+/// Face of each edge of a closed loop.
+fn curve_faces(loop_: &[Pnt], curves: &[LoopCurve]) -> Vec<u32> {
+    let n = loop_.len();
+    let edge = |i: usize| [loop_[i % n], loop_[(i + 1) % n]];
+    let joined = |i: usize| {
+        let (a, b) = (curves[i % n], curves[(i + 1) % n]);
+        a == b
+            || (a.kind == CurveKind::Line
+                && b.kind == CurveKind::Line
+                && smooth_joint(&edge(i), &edge(i + 1)))
+    };
+    // number the faces from a corner, so that none is cut at point 0
+    let start = (0..n).find(|&i| !joined(i)).map_or(0, |i| i + 1);
+    let mut out = vec![0; n];
+    let mut face = 0;
+    for k in 1..n {
+        if !joined(start + k - 1) {
+            face += 1;
+        }
+        out[(start + k) % n] = face;
+    }
+    out
+}
+
+/// The stretch of a swept path each of its segments is on: a new one after
+/// every corner.
+pub fn smooth_rows(path: &[Pnt]) -> Vec<u32> {
+    let cos = CORNER_DEG.to_radians().cos();
+    let mut row = 0;
+    let mut out = vec![0];
+    for w in path.windows(3) {
+        let (a, b) = (w[1] - w[0], w[2] - w[1]);
+        if a.dot(b) < cos * a.norm() * b.norm() {
+            row += 1;
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// Face of each edge of the revolved `profile`, `drawn` clipped at the axis.
+/// Edges that revolve to a cylinder, a plane or (arcs) a torus or sphere are
+/// left to the solid's analytic hints, which also join equal surfaces of
+/// other features.
+pub fn revolved(
+    drawn: &[Pnt],
+    profile: &[Pnt],
+    curves: Option<Vec<LoopCurve>>,
+    axis: &Ax1,
+) -> Vec<Option<u32>> {
+    let Some(curves) = curves.filter(|c| c.len() == drawn.len()) else {
+        return Vec::new();
+    };
+    let faces = curve_faces(drawn, &curves);
+    let (n, dir) = (profile.len(), axis.direction.normalized());
+    let size = profile.iter().map(|p| (*p - profile[0]).norm()).fold(0.0, f64::max);
+    let tol = 1e-7 * size;
+    (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            let mid = (a + b) * 0.5;
+            let from = (0..drawn.len()).find(|&k| {
+                let (p, q) = (drawn[k], drawn[(k + 1) % drawn.len()]);
+                let len = (q - p).norm();
+                len > 0.0 && (mid - p).norm() + (q - mid).norm() - len <= tol
+            })?;
+            let along = (b - a).dot(dir).abs();
+            let analytic = match curves[from].kind {
+                CurveKind::Arc => true,
+                CurveKind::Line => along <= tol || (b - a).norm() - along <= tol * 1e-3,
+                CurveKind::Free => false,
+            };
+            (!analytic).then_some(faces[from])
+        })
+        .collect()
+}

@@ -137,13 +137,17 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     };
 
     // -- triangle normals (None: degenerate) ---------------------------------
-    let area_eps = (diag * 1e-9).powi(2);
+    // A triangle flatter than the weld distance has none: a cap over points in
+    // line is full of them, and rounding alone decides where they face.
     let normals: Vec<Option<Pnt>> = (0..nt)
         .map(|t| {
             let [a, b, c] = m.tris[t];
             let n = (m.verts[b] - m.verts[a]).cross(m.verts[c] - m.verts[a]);
             let len = n.norm();
-            if len <= area_eps || !len.is_finite() {
+            let long = (0..3)
+                .map(|k| (m.verts[m.tris[t][(k + 1) % 3]] - m.verts[m.tris[t][k]]).norm())
+                .fold(0.0, f64::max);
+            if len <= weld * long || !len.is_finite() {
                 None
             } else {
                 Some(n * (1.0 / len))
@@ -151,8 +155,29 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         })
         .collect();
 
-    // -- analytic classification (first hint that fits claims) ---------------
+    // -- faces their builder recorded, numbered after the hints. They come
+    // first: a hint can be loose (a revolved spline carries a torus through
+    // every three of its points) and would cut such a face into strips.
     let mut hint_of: Vec<i32> = vec![-1; nt];
+    let first_patch = solid.hints().len() as i32;
+    let mut next = first_patch;
+    for patch in solid.patches() {
+        let index = patch.index();
+        for t in 0..nt {
+            if hint_of[t] >= 0 {
+                continue;
+            }
+            let Some(n) = normals[t] else { continue };
+            let [a, b, c] = m.tris[t];
+            let centroid = (m.verts[a] + m.verts[b] + m.verts[c]) * (1.0 / 3.0);
+            if let Some(f) = index.face_at(centroid, n, diag * 1e-6) {
+                hint_of[t] = next + f as i32;
+            }
+        }
+        next += patch.face_count() as i32;
+    }
+
+    // -- analytic classification (first hint that fits claims) ---------------
     let mut seen_hints: Vec<String> = Vec::new();
     for (hi, h) in solid.hints().iter().enumerate() {
         if !is_classifiable(h) {
@@ -189,25 +214,6 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             }
             hint_of[t] = hi as i32;
         }
-    }
-
-    // Freeform faces next, numbered after the hints.
-    let first_patch = solid.hints().len() as i32;
-    let mut next = first_patch;
-    for patch in solid.patches() {
-        let index = patch.index();
-        for t in 0..nt {
-            if hint_of[t] >= 0 {
-                continue;
-            }
-            let Some(n) = normals[t] else { continue };
-            let [a, b, c] = m.tris[t];
-            let centroid = (m.verts[a] + m.verts[b] + m.verts[c]) * (1.0 / 3.0);
-            if let Some(f) = index.face_at(centroid, n, diag * 1e-6) {
-                hint_of[t] = next + f as i32;
-            }
-        }
-        next += patch.face_count() as i32;
     }
 
     // -- segments, split at T-junctions --------------------------------------
@@ -411,7 +417,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     }
     // Degenerate slivers join a neighbour's face (never bridging two faces).
     let mut adopted: Vec<Option<u32>> = vec![None; nt];
-    for _ in 0..4 {
+    loop {
         let mut changed = false;
         for &(i, j) in &groups {
             for x in i..j {

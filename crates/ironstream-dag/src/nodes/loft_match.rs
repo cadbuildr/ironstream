@@ -13,7 +13,7 @@ use std::f64::consts::PI;
 
 use ironstream::prelude::*;
 
-use super::geom_helpers::{bezier2, discretize_arc};
+use super::geom_helpers::{bezier2, discretize_arc, CurveKind, LoopCurve};
 use crate::state::{Curve2, State, P2};
 
 /// One piece of a section outline.
@@ -34,6 +34,8 @@ struct Piece {
     /// Segments it gets on its own.
     steps: usize,
     reversed: bool,
+    /// The curve of the outline it is part of (a spline has many spans).
+    curve: u32,
 }
 
 impl Piece {
@@ -42,7 +44,24 @@ impl Piece {
             shape,
             steps: steps.max(1),
             reversed: false,
+            curve: 0,
         }
+    }
+
+    fn of(self, curve: usize) -> Self {
+        Piece {
+            curve: curve as u32,
+            ..self
+        }
+    }
+
+    fn loop_curve(&self) -> LoopCurve {
+        let kind = match self.shape {
+            Shape::Line(..) => CurveKind::Line,
+            Shape::Arc(..) => CurveKind::Arc,
+            Shape::Span(_) | Shape::Ellipse(..) => CurveKind::Free,
+        };
+        LoopCurve { id: self.curve, kind }
     }
 
     fn at(&self, t: f64) -> P2 {
@@ -95,23 +114,23 @@ fn pieces(state: &State, shape_id: &str) -> Option<Vec<Piece>> {
             let p: Vec<P2> = ids.iter().filter_map(point).collect();
             return Some(
                 (0..p.len())
-                    .map(|i| Piece::new(Shape::Line(p[i], p[(i + 1) % p.len()]), 1))
+                    .map(|i| Piece::new(Shape::Line(p[i], p[(i + 1) % p.len()]), 1).of(i))
                     .collect(),
             );
         }
         let mut out = Vec::new();
-        for c in &profile.curves {
+        for (k, c) in profile.curves.iter().enumerate() {
             match c {
                 Curve2::Line { p1, p2 } => {
-                    out.push(Piece::new(Shape::Line(point(p1)?, point(p2)?), 1))
+                    out.push(Piece::new(Shape::Line(point(p1)?, point(p2)?), 1).of(k))
                 }
                 Curve2::Arc { p1, p2, bulge } => {
                     let (a, b) = (point(p1)?, point(p2)?);
                     out.push(if bulge.abs() > 1e-9 {
                         let inner = discretize_arc(a, b, *bulge, &state.mesh_params).len();
-                        Piece::new(Shape::Arc(a, b, *bulge), inner + 1)
+                        Piece::new(Shape::Arc(a, b, *bulge), inner + 1).of(k)
                     } else {
-                        Piece::new(Shape::Line(a, b), 1)
+                        Piece::new(Shape::Line(a, b), 1).of(k)
                     });
                 }
                 Curve2::Poly { spans, .. } => {
@@ -121,7 +140,7 @@ fn pieces(state: &State, shape_id: &str) -> Option<Vec<Piece>> {
                     out.extend(
                         spans
                             .iter()
-                            .map(|s| Piece::new(Shape::Span(s.ctrl), s.steps)),
+                            .map(|s| Piece::new(Shape::Span(s.ctrl), s.steps).of(k)),
                     );
                 }
             }
@@ -180,8 +199,12 @@ fn centre(pts: &[Pnt]) -> Pnt {
 /// The section loops with matching points at the same index, all turning the
 /// same way about the loft. `None` when there is nothing to do (every section
 /// is already sampled alike) or no piece-to-piece match (sections drawn with
-/// different numbers of pieces).
-pub fn matched_loops(state: &State, sections: &[(String, Trsf)]) -> Option<Vec<Vec<Pnt>>> {
+/// different numbers of pieces). With them, the curve each edge of the first
+/// loop samples.
+pub fn matched_loops(
+    state: &State,
+    sections: &[(String, Trsf)],
+) -> Option<(Vec<Vec<Pnt>>, Vec<LoopCurve>)> {
     let mut secs: Vec<Section> = sections
         .iter()
         .map(|(id, plane)| {
@@ -251,7 +274,13 @@ pub fn matched_loops(state: &State, sections: &[(String, Trsf)]) -> Option<Vec<V
     let alike = secs
         .iter()
         .all(|s| s.pieces.iter().zip(&steps).all(|(p, m)| p.steps == *m));
-    (!alike).then(|| secs.iter().map(|s| s.sampled(&steps)).collect())
+    (!alike).then(|| {
+        let curves = secs[0].pieces.iter().zip(&steps);
+        (
+            secs.iter().map(|s| s.sampled(&steps)).collect(),
+            curves.flat_map(|(p, m)| std::iter::repeat(p.loop_curve()).take(*m)).collect(),
+        )
+    })
 }
 
 #[cfg(test)]
