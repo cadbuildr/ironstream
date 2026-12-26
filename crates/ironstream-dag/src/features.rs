@@ -5,12 +5,12 @@
 //! consume them (Fillet, Chamfer, Shell with open faces, OffsetFace, MoveFace,
 //! DeleteFace, Draft, Split, ...) are rebuilt geometrically from the mesh:
 //!
-//! * **Edges.** Each triangle edge registers an interval on its supporting
-//!   line, tagged with the triangle's normal and the side it lies on. Where two
-//!   triangles with clearly different normals cover the same stretch of a line
-//!   that stretch is a sharp edge; collinear stretches with the same face pair
-//!   merge into straight edges, and closed planar chains of short edges become
-//!   circles (a cylinder meeting a cap). This is castiron's `blend.py`.
+//! * **Edges.** On the welded, conformed mesh a sharp edge is one whose two
+//!   triangles have clearly different normals; collinear stretches with the
+//!   same face pair merge into straight edges, and closed planar chains of
+//!   short edges become circles (a cylinder meeting a cap).
+//! * **Blends.** Edges that follow one another along an outline are cut with
+//!   one swept tool, mitred at every joint: see [`blend`].
 //! * **Faces.** Triangles joined across smooth edges (dihedral under the
 //!   feature angle) form one face; a face whose triangles share a plane is
 //!   planar.
@@ -169,6 +169,8 @@ pub struct Edge {
     pub center: Pnt,
     pub axis: Pnt,
     pub radius: f64,
+    /// CIRCLE: the mesh edges it is made of, in order around it.
+    pub facets: Vec<Edge>,
 }
 
 impl Edge {
@@ -195,158 +197,101 @@ impl Edge {
     }
 }
 
-type Seg = (Pnt, Pnt, Pnt, Pnt, Pnt, Pnt); // p, r, na, sa, nb, sb
+/// A stretch of mesh edge between two faces: end vertices, then each side's
+/// outward normal and the direction into that side.
+type Seg = (usize, usize, Pnt, Pnt, Pnt, Pnt); // a, b, na, sa, nb, sb
 
+/// Mesh edges whose two triangles meet at a feature angle. `mesh` is welded
+/// and conformed, so the triangles on either side share the edge's vertices.
 fn segments(mesh: &TriMesh, scale: f64) -> Vec<Seg> {
-    let q = 1e-6 * scale;
-    let mut lines: HashMap<[i64; 6], (Pnt, Pnt, Vec<(f64, f64, Pnt, Pnt)>)> = HashMap::new();
-    let mut order: Vec<[i64; 6]> = Vec::new();
+    let mut at: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut sides: Vec<((usize, usize), Vec<(Pnt, Pnt)>)> = Vec::new();
     for t in &mesh.tris {
-        let (a, b, c) = (mesh.verts[t[0]], mesh.verts[t[1]], mesh.verts[t[2]]);
-        let n = (b - a).cross(c - a);
+        let v = t.map(|i| mesh.verts[i]);
+        let n = (v[1] - v[0]).cross(v[2] - v[0]);
         if n.norm() < 1e-14 * scale * scale {
             continue;
         }
         let n = unit(n);
-        for (p0, p1, p2) in [(a, b, c), (b, c, a), (c, a, b)] {
-            let d = p1 - p0;
-            if d.norm() < q {
-                continue;
-            }
-            let d = unit(d);
-            let mut sgn = 1.0;
-            for comp in [d.x, d.y, d.z] {
-                if comp.abs() > 1e-9 {
-                    sgn = if comp > 0.0 { 1.0 } else { -1.0 };
-                    break;
-                }
-            }
-            let dc = d * sgn;
-            let foot = p0 - dc * p0.dot(dc);
-            let key = [
-                (dc.x * 1e6).round() as i64,
-                (dc.y * 1e6).round() as i64,
-                (dc.z * 1e6).round() as i64,
-                (foot.x / q).round() as i64,
-                (foot.y / q).round() as i64,
-                (foot.z / q).round() as i64,
-            ];
-            let (s0, s1) = (p0.dot(dc), p1.dot(dc));
-            let off = p2 - p0;
-            let side = unit(off - dc * off.dot(dc));
-            let ent = lines.entry(key).or_insert_with(|| {
-                order.push(key);
-                (dc, foot, Vec::new())
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let key = (a.min(b), a.max(b));
+            let i = *at.entry(key).or_insert_with(|| {
+                sides.push((key, Vec::with_capacity(2)));
+                sides.len() - 1
             });
-            ent.2.push((s0.min(s1), s0.max(s1), n, side));
+            sides[i].1.push((n, unit(n.cross(v[(k + 1) % 3] - v[k]))));
         }
     }
-    let mut out = Vec::new();
-    for key in order {
-        let (dc, foot, ivs) = &lines[&key];
-        if ivs.len() < 2 {
-            continue;
-        }
-        let mut cuts: Vec<f64> = ivs.iter().flat_map(|iv| [iv.0, iv.1]).collect();
-        cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        cuts.dedup();
-        for w in cuts.windows(2) {
-            let (lo, hi) = (w[0], w[1]);
-            if hi - lo < q {
-                continue;
+    sides
+        .into_iter()
+        .filter_map(|((a, b), s)| match s.as_slice() {
+            [(na, sa), (nb, sb)] => {
+                let turn = na.dot(*nb).clamp(-1.0, 1.0).acos();
+                (turn >= FEATURE_ANGLE).then_some((a, b, *na, *sa, *nb, *sb))
             }
-            let mid = 0.5 * (lo + hi);
-            let cover: Vec<&(f64, f64, Pnt, Pnt)> =
-                ivs.iter().filter(|iv| iv.0 <= mid && mid <= iv.1).collect();
-            if cover.len() != 2 {
-                continue;
-            }
-            let (na, sa, nb, sb) = (cover[0].2, cover[0].3, cover[1].2, cover[1].3);
-            if na.dot(nb).clamp(-1.0, 1.0).acos() < FEATURE_ANGLE {
-                continue;
-            }
-            out.push((*foot + *dc * lo, *foot + *dc * hi, na, sa, nb, sb));
-        }
-    }
-    out
-}
-
-fn r5(v: f64) -> i64 {
-    (v * 1e5).round() as i64
+            _ => None,
+        })
+        .collect()
 }
 
 /// Sharp edges of a mesh solid: straight edges and full circles.
 pub fn find_edges(solid: &Solid) -> Vec<Edge> {
-    let mesh = solid.mesh();
-    if mesh.verts.is_empty() {
+    if solid.mesh().verts.is_empty() {
         return Vec::new();
     }
-    let scale = scale_of(mesh);
-    let segs = segments(mesh, scale);
-    let tol = 1e-6 * scale;
+    let scale = scale_of(solid.mesh());
+    let mesh = solid
+        .mesh()
+        .welded(1e-7 * scale)
+        .conformed(1e-6 * scale);
+    let segs = segments(&mesh, scale);
 
-    // merge collinear touching stretches with the same face pair
-    let mut groups: HashMap<Vec<i64>, Vec<Seg>> = HashMap::new();
-    let mut gorder: Vec<Vec<i64>> = Vec::new();
-    for s in segs {
-        let d = unit(s.1 - s.0);
-        let mut pair = [
-            [r5(s.2.x), r5(s.2.y), r5(s.2.z)],
-            [r5(s.4.x), r5(s.4.y), r5(s.4.z)],
-        ];
-        pair.sort();
-        let mut key = vec![r5(d.x), r5(d.y), r5(d.z)];
-        key.extend(pair.iter().flatten());
-        groups
-            .entry(key.clone())
-            .or_insert_with(|| {
-                gorder.push(key);
-                Vec::new()
-            })
-            .push(s);
+    // merge collinear stretches that touch and lie between the same two faces
+    let mut at_vertex: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        at_vertex.entry(s.0).or_default().push(i);
+        at_vertex.entry(s.1).or_default().push(i);
     }
+    let dir = |s: &Seg| unit(mesh.verts[s.1] - mesh.verts[s.0]);
+    let along = |a: Pnt, b: Pnt| a.dot(b) > 1.0 - 1e-8;
+    let straight_on = |s: &Seg, o: &Seg, v: usize| {
+        let out = |s: &Seg| if s.0 == v { dir(s) } else { dir(s) * -1.0 };
+        along(out(s), out(o) * -1.0)
+            && ((along(s.2, o.2) && along(s.4, o.4)) || (along(s.2, o.4) && along(s.4, o.2)))
+    };
+    let mut done = vec![false; segs.len()];
     let mut edges: Vec<Edge> = Vec::new();
-    for key in gorder {
-        let mut ss = groups.remove(&key).unwrap();
-        let d = unit(ss[0].1 - ss[0].0);
-        ss.sort_by(|a, b| a.0.dot(d).partial_cmp(&b.0.dot(d)).unwrap());
-        let mut cur: Option<(Pnt, Pnt, Seg)> = None;
-        for s in ss {
-            let (p, r) = if (s.1 - s.0).dot(d) > 0.0 {
-                (s.0, s.1)
-            } else {
-                (s.1, s.0)
-            };
-            match cur.as_mut() {
-                Some(c) if (p - c.1).norm() < tol => c.1 = r,
-                _ => {
-                    if let Some(c) = cur.take() {
-                        edges.push(line_edge(c));
-                    }
-                    cur = Some((p, r, s));
-                }
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    for i in 0..segs.len() {
+        if done[i] {
+            continue;
+        }
+        done[i] = true;
+        let mut reach = [segs[i].0, segs[i].1];
+        for v in &mut reach {
+            let mut cur = i;
+            while let Some(&j) = at_vertex[v]
+                .iter()
+                .find(|&&j| !done[j] && straight_on(&segs[cur], &segs[j], *v))
+            {
+                done[j] = true;
+                *v = if segs[j].0 == *v { segs[j].1 } else { segs[j].0 };
+                cur = j;
             }
         }
-        if let Some(c) = cur {
-            edges.push(line_edge(c));
-        }
+        ends.push((reach[0], reach[1]));
+        edges.push(line_edge(mesh.verts[reach[0]], mesh.verts[reach[1]], &segs[i]));
     }
 
     // circles: chains of short straight edges that close in a plane
     let short: Vec<usize> = (0..edges.len())
         .filter(|&i| edges[i].length() < 0.35 * scale)
         .collect();
-    let pk = |p: Pnt| {
-        (
-            (p.x / tol).round() as i64,
-            (p.y / tol).round() as i64,
-            (p.z / tol).round() as i64,
-        )
-    };
-    let mut by_pt: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut by_pt: HashMap<usize, Vec<usize>> = HashMap::new();
     for (si, &i) in short.iter().enumerate() {
-        by_pt.entry(pk(edges[i].a)).or_default().push(si);
-        by_pt.entry(pk(edges[i].b)).or_default().push(si);
+        by_pt.entry(ends[i].0).or_default().push(si);
+        by_pt.entry(ends[i].1).or_default().push(si);
     }
     let mut used = vec![false; short.len()];
     let mut in_circle = vec![false; edges.len()];
@@ -355,34 +300,23 @@ pub fn find_edges(solid: &Solid) -> Vec<Edge> {
         if used[i0] {
             continue;
         }
-        let e0 = &edges[short[i0]];
-        let mut chain = vec![i0];
-        let mut pts = vec![e0.a, e0.b];
         used[i0] = true;
-        let mut cur = e0.b;
-        let mut ok = false;
-        for _ in 0..short.len() {
-            let nxt = by_pt
-                .get(&pk(cur))
-                .and_then(|v| v.iter().copied().find(|&j| !used[j]));
-            let Some(j) = nxt else {
-                ok = (cur - pts[0]).norm() < tol;
+        let (first, mut cur) = ends[short[i0]];
+        let mut chain = vec![i0];
+        let mut ring = vec![mesh.verts[first]];
+        while cur != first {
+            let Some(j) = by_pt[&cur].iter().copied().find(|&j| !used[j]) else {
                 break;
             };
             used[j] = true;
             chain.push(j);
-            let e = &edges[short[j]];
-            cur = if (e.a - cur).norm() < tol { e.b } else { e.a };
-            pts.push(cur);
-            if (cur - pts[0]).norm() < tol {
-                ok = true;
-                break;
-            }
+            ring.push(mesh.verts[cur]);
+            let (a, b) = ends[short[j]];
+            cur = if a == cur { b } else { a };
         }
-        if !ok || chain.len() < 12 {
+        if cur != first || chain.len() < 12 {
             continue;
         }
-        let ring = &pts[..pts.len() - 1];
         let c =
             ring.iter().fold(Pnt::new(0.0, 0.0, 0.0), |a, p| a + *p) * (1.0 / ring.len() as f64);
         let rad = ring.iter().map(|p| (*p - c).norm()).sum::<f64>() / ring.len() as f64;
@@ -416,6 +350,7 @@ pub fn find_edges(solid: &Solid) -> Vec<Edge> {
             center: c,
             axis: unit(nrm),
             radius: rad,
+            facets: chain.iter().map(|&j| edges[short[j]].clone()).collect(),
             ..e0
         });
     }
@@ -429,12 +364,11 @@ pub fn find_edges(solid: &Solid) -> Vec<Edge> {
     out
 }
 
-fn line_edge(c: (Pnt, Pnt, Seg)) -> Edge {
-    let (p, r, s) = c;
+fn line_edge(a: Pnt, b: Pnt, s: &Seg) -> Edge {
     Edge {
         kind: EdgeKind::Line,
-        a: p,
-        b: r,
+        a,
+        b,
         n1: s.2,
         n2: s.4,
         t1: s.3,
@@ -442,6 +376,7 @@ fn line_edge(c: (Pnt, Pnt, Seg)) -> Edge {
         center: Pnt::new(0.0, 0.0, 0.0),
         axis: Pnt::new(0.0, 0.0, 1.0),
         radius: 0.0,
+        facets: Vec::new(),
     }
 }
 
@@ -614,7 +549,8 @@ pub(crate) fn blend_section(
     let c = e + bis * (size / (th / 2.0).sin());
     let (a1, a2) = (unit(p1 - c), unit(p2 - c));
     let sweep = PI - th;
-    let n = ((sweep / ANGULAR_STEP).ceil() as usize).max(2);
+    // the margin keeps a right angle at 16 facets whatever its rounding
+    let n = ((sweep / ANGULAR_STEP - 1e-6).ceil() as usize).max(2);
     let w = unit(a1.cross(a2));
     let mut pts = vec![out, p1];
     for i in 1..n {
@@ -645,7 +581,9 @@ pub fn skin(rings: &[Vec<Pnt>], closed: bool) -> Solid {
         }
     }
     if !closed {
-        let first: Vec<Pnt> = rings[0].iter().rev().cloned().collect();
+        // both caps fan out from the ring's first point: a blend's section is
+        // concave, and only from that point does a fan stay inside it
+        let first: Vec<Pnt> = rings[0][..1].iter().chain(rings[0][1..].iter().rev()).cloned().collect();
         m.push_polygon(&first);
         m.push_polygon(&rings[nr - 1]);
     }
@@ -701,10 +639,312 @@ pub fn blend_misfit(
     None
 }
 
+/// One straight stretch of a blended outline, running `a` to `b`. Side 0 and
+/// side 1 are the two faces it lies between.
+#[derive(Clone)]
+struct Run {
+    a: Pnt,
+    b: Pnt,
+    n: [Pnt; 2],
+    t: [Pnt; 2],
+    /// Whether side 0 is the edge's face 2 (matters to a two-distance chamfer).
+    swapped: bool,
+}
+
+impl Run {
+    fn of(e: &Edge) -> Run {
+        Run { a: e.a, b: e.b, n: [e.n1, e.n2], t: [e.t1, e.t2], swapped: false }
+    }
+    fn dir(&self) -> Pnt {
+        unit(self.b - self.a)
+    }
+    fn length(&self) -> f64 {
+        (self.b - self.a).norm()
+    }
+    fn reversed(&self) -> Run {
+        Run { a: self.b, b: self.a, ..self.clone() }
+    }
+    fn mirrored(&self) -> Run {
+        Run {
+            n: [self.n[1], self.n[0]],
+            t: [self.t[1], self.t[0]],
+            swapped: !self.swapped,
+            ..self.clone()
+        }
+    }
+    /// The blend's section at `at`, sides in this run's order. The blend
+    /// surface reaches a little past both faces, so the cut crosses them
+    /// instead of ending on them; the first point is outside the body and the
+    /// others lie along the blend.
+    fn section(&self, at: Pnt, size: f64, mode: BlendMode, size2: Option<f64>) -> Vec<Pnt> {
+        let mut s = if self.swapped {
+            let mut s = blend_section(at, self.t[1], self.t[0], size, mode, size2);
+            s[1..].reverse();
+            s
+        } else {
+            blend_section(at, self.t[0], self.t[1], size, mode, size2)
+        };
+        let k = s.len() - 1;
+        let past = if mode == BlendMode::Chamfer { 0.01 } else { 0.05 };
+        let (first, last) = ((s[1] - s[2]) * past, (s[k] - s[k - 1]) * past);
+        s[1] = s[1] + first;
+        s[k] = s[k] + last;
+        s
+    }
+}
+
+/// `sec`, a section of a sweep along `d`, slid along it onto the plane through
+/// `v` with normal `m`.
+fn onto_plane(sec: &[Pnt], d: Pnt, v: Pnt, m: Pnt) -> Vec<Pnt> {
+    let k = 1.0 / d.dot(m);
+    sec.iter().map(|p| *p + d * ((v - *p).dot(m) * k)).collect()
+}
+
+/// The section `p` and `q` share where one ends and the other starts: in the
+/// plane that halves the corner. None when their sweeps do not meet there.
+fn mitre(
+    p: &Run,
+    q: &Run,
+    size: f64,
+    mode: BlendMode,
+    size2: Option<f64>,
+) -> Option<Vec<Pnt>> {
+    let (dp, dq) = (p.dir(), q.dir());
+    if dp.dot(dq) < -0.9 {
+        return None;
+    }
+    let m = unit(dp + dq);
+    let sp = onto_plane(&p.section(p.b, size, mode, size2), dp, p.b, m);
+    let sq = onto_plane(&q.section(q.a, size, mode, size2), dq, p.b, m);
+    let near = 0.02 * size;
+    (sp.len() == sq.len() && sp.iter().zip(&sq).all(|(x, y)| (*x - *y).norm() < near))
+        .then(|| sp.iter().zip(&sq).map(|(x, y)| (*x + *y) * 0.5).collect())
+}
+
+/// `q` turned round and mirrored so that it carries on from the end of `p`
+/// with the same face on the same side; None when they share no face.
+fn carry_on(p: &Run, q: &Run, tol: f64, two_sizes: bool) -> Option<Run> {
+    let q = if (q.a - p.b).norm() <= tol { q.clone() } else { q.reversed() };
+    let same = |x: Pnt, y: Pnt| x.dot(y) > 1.0 - 1e-6;
+    let fits = |q: &Run| {
+        // one flat face along both, or a curve that is smooth on both sides
+        same(p.n[0], q.n[0])
+            || same(p.n[1], q.n[1])
+            || (0..2).all(|k| p.n[k].dot(q.n[k]) > FEATURE_ANGLE.cos())
+    };
+    let m = q.mirrored();
+    let score = |r: &Run| p.n[0].dot(r.n[0]) + p.n[1].dot(r.n[1]);
+    let r = if score(&m) > score(&q) { m } else { q };
+    (fits(&r) && !(two_sizes && r.swapped != p.swapped)).then_some(r)
+}
+
+/// Convex edges as outlines: runs that follow one another, and whether the
+/// last leads back to the first. A corner where more than two blended edges
+/// meet ends the outlines there.
+fn outlines(edges: &[Edge], tol: f64, two_sizes: bool) -> Vec<(Vec<Run>, bool)> {
+    let runs: Vec<Run> = edges
+        .iter()
+        .filter(|e| e.convex())
+        .flat_map(|e| match e.kind {
+            EdgeKind::Line => vec![Run::of(e)],
+            EdgeKind::Circle => e.facets.iter().map(Run::of).collect(),
+        })
+        .collect();
+    let mut ends = TriMesh::new();
+    ends.verts = runs.iter().flat_map(|r| [r.a, r.b]).collect();
+    let corner = ends.corner_ids(tol);
+    let mut at: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, &c) in corner.iter().enumerate() {
+        at.entry(c).or_default().push(i / 2);
+    }
+    let mut used = vec![false; runs.len()];
+    let mut out = Vec::new();
+    for i in 0..runs.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut chain = vec![runs[i].clone()];
+        let mut closed = false;
+        // on from the end, then turned round and on from the start
+        for start in [2 * i + 1, 2 * i] {
+            let (mut last, mut from) = (i, corner[start]);
+            loop {
+                let here = &at[&from];
+                let Some(&j) = here.iter().find(|&&j| j != last).filter(|_| here.len() == 2) else {
+                    break;
+                };
+                let p = &chain[chain.len() - 1];
+                if used[j] {
+                    closed = j == i
+                        && chain.len() > 2
+                        && carry_on(p, &chain[0], tol, two_sizes)
+                            .is_some_and(|r| r.swapped == chain[0].swapped);
+                    break;
+                }
+                let Some(r) = carry_on(p, &runs[j], tol, two_sizes) else {
+                    break;
+                };
+                used[j] = true;
+                chain.push(r);
+                let far = if corner[2 * j] == from { 2 * j + 1 } else { 2 * j };
+                (last, from) = (j, corner[far]);
+            }
+            if closed {
+                break;
+            }
+            chain = chain.iter().rev().map(Run::reversed).collect();
+        }
+        out.push((chain, closed));
+    }
+    out
+}
+
+/// The tools that cut one outline: a single sweep, mitred at its corners.
+/// Where a corner turns tighter than the blend is wide the sweep would run
+/// backwards, so it stops there and starts again: both parts then simply run
+/// out through the corner, which is exact on a convex one.
+fn outline_tools(
+    solid: &Solid,
+    chain: &[Run],
+    closed: bool,
+    size: f64,
+    mode: BlendMode,
+    size2: Option<f64>,
+) -> Vec<Solid> {
+    let n = chain.len();
+    // joint[i]: the section shared by run i and the one after it
+    let mut joint: Vec<Option<Vec<Pnt>>> = (0..n)
+        .map(|i| {
+            (i + 1 < n || closed)
+                .then(|| mitre(&chain[i], &chain[(i + 1) % n], size, mode, size2))
+                .flatten()
+        })
+        .collect();
+    let ends = |joint: &[Option<Vec<Pnt>>], i: usize| {
+        let r = &chain[i];
+        let plain = |at: Pnt| r.section(at, size, mode, size2);
+        let start = joint[(i + n - 1) % n].clone().unwrap_or_else(|| plain(r.a));
+        let end = joint[i].clone().unwrap_or_else(|| plain(r.b));
+        (start, end)
+    };
+    loop {
+        let mut stable = true;
+        for i in 0..n {
+            let d = chain[i].dir();
+            let (s, e) = ends(&joint, i);
+            if s.iter().zip(&e).all(|(p, q)| (*q - *p).dot(d) > 1e-6 * size) {
+                continue;
+            }
+            let short = |ring: &[Pnt], at: Pnt, d: Pnt| {
+                ring[1..].iter().map(|p| (*p - at).dot(d)).fold(0.0, f64::min)
+            };
+            let before = short(&s, chain[i].a, d * -1.0);
+            let after = short(&e, chain[i].b, d);
+            let k = if after <= before { i } else { (i + n - 1) % n };
+            if joint[k].take().is_some() {
+                stable = false;
+            }
+        }
+        if stable {
+            break;
+        }
+    }
+    // a plain end reaches past the edge, unless the body carries on there
+    // (the edge stops at a wall)
+    let mesh = solid.mesh();
+    let past = |r: &Run, at: Pnt, d: Pnt| -> Vec<Pnt> {
+        let sec = r.section(at, size, mode, size2);
+        let ext = 1e-3 * size;
+        let mid = at + (sec[1] + sec[sec.len() - 1] - at * 2.0) * 0.25;
+        let wall = crate::iou::point_in_mesh(mesh, mid + d * ext);
+        let by = if wall { 0.0 } else { ext };
+        sec.iter().map(|p| *p + d * by).collect()
+    };
+    let start_at = (0..n).find(|&i| joint[i].is_none()).map_or(0, |i| (i + 1) % n);
+    let whole = joint.iter().all(|j| j.is_some());
+    // A closed outline with one stop would start and end in the same corner,
+    // and a tool must not overlap itself: make it two that meet half-way.
+    let stops = joint.iter().filter(|j| j.is_none()).count();
+    let half = (closed && stops == 1).then_some((start_at + n / 2) % n);
+    let mut tools = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let mut rings: Vec<Vec<Pnt>> = Vec::new();
+        let mut of: Vec<usize> = Vec::new();
+        loop {
+            let k = (start_at + i) % n;
+            let r = &chain[k];
+            if rings.is_empty() {
+                rings.push(match &joint[(k + n - 1) % n] {
+                    Some(j) => j.clone(),
+                    None => past(r, r.a, r.dir() * -1.0),
+                });
+            }
+            of.push(k);
+            i += 1;
+            match &joint[k] {
+                Some(_) if whole && i == n => break,
+                Some(j) => {
+                    rings.push(j.clone());
+                    if half == Some(k) {
+                        break;
+                    }
+                }
+                None => {
+                    rings.push(past(r, r.b, r.dir()));
+                    break;
+                }
+            }
+        }
+        let mut tool = skin(&rings, whole);
+        tool.add_patch(blend_faces(chain, &of, &rings, whole));
+        tools.push(tool);
+    }
+    tools
+}
+
+/// The blend's faces, for `face_topology`: one along each straight run, one
+/// along each curve (runs of like length that turn little from one to the next).
+fn blend_faces(chain: &[Run], of: &[usize], rings: &[Vec<Pnt>], closed: bool) -> SmoothPatch {
+    let curve = |i: usize, j: usize| {
+        let (p, q) = (&chain[of[i]], &chain[of[j]]);
+        let turn = p.dir().dot(q.dir()).clamp(-1.0, 1.0).acos();
+        let (x, y) = (p.length(), q.length());
+        turn > 1e-6 && turn < FEATURE_ANGLE && x.max(y) < 3.0 * x.min(y)
+    };
+    let mut face = vec![0u32; of.len()];
+    for i in 1..of.len() {
+        face[i] = face[i - 1] + u32::from(!curve(i - 1, i));
+    }
+    let last = face[of.len() - 1];
+    if closed && last > 0 && curve(of.len() - 1, 0) {
+        for f in &mut face {
+            if *f == last {
+                *f = 0;
+            }
+        }
+    }
+    let mut tris = Vec::new();
+    for (i, f) in face.iter().enumerate() {
+        let (r0, r1) = (&rings[i], &rings[(i + 1) % rings.len()]);
+        for j in 1..r0.len() - 1 {
+            tris.push(([r0[j], r0[j + 1], r1[j + 1]], *f));
+            tris.push(([r0[j], r1[j + 1], r1[j]], *f));
+        }
+    }
+    SmoothPatch::new(tris)
+}
+
 /// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
 /// `size_end` makes a straight-edge fillet's radius vary linearly from `size`
 /// at the edge start to `size_end` at its end. Returns the solid and the number
-/// of edges blended.
+/// of cuts made.
+///
+/// Edges that follow one another are cut by one tool swept along all of them.
+/// One tool per edge does not work on an outline: at an inside corner two
+/// tools with square ends leave a wedge between them, and along a curve made
+/// of short edges those wedges are a comb.
 pub fn blend(
     solid: &Solid,
     edges: &[Edge],
@@ -714,53 +954,32 @@ pub fn blend(
     size2: Option<f64>,
 ) -> (Solid, usize) {
     let mut tools: Vec<Solid> = Vec::new();
+    let varying = size_end.filter(|s1| (s1 - size).abs() > 1e-12);
+    let mut plain: Vec<Edge> = Vec::new();
     for e in edges {
-        if !e.convex() {
-            continue;
-        }
-        match e.kind {
-            EdgeKind::Line => {
+        match (e.kind, varying) {
+            (EdgeKind::Line, Some(s1)) if e.convex() => {
                 let d = e.direction();
                 let ext = 1e-3 * size;
                 let a = e.a - d * ext;
                 let len = e.length() + 2.0 * ext;
-                match size_end {
-                    Some(s1) if (s1 - size).abs() > 1e-12 => {
-                        let n = 24;
-                        let rings: Vec<Vec<Pnt>> = (0..=n)
-                            .map(|i| {
-                                let f = i as f64 / n as f64;
-                                let r = size + (s1 - size) * f;
-                                let mut sec =
-                                    blend_section(a + d * (len * f), e.t1, e.t2, r, mode, size2);
-                                // equal point count along the edge (n arc steps depend on the angle only)
-                                sec.truncate(sec.len());
-                                sec
-                            })
-                            .collect();
-                        tools.push(skin(&rings, false));
-                    }
-                    _ => {
-                        let sec = blend_section(a, e.t1, e.t2, size, mode, size2);
-                        let face = make_face(make_polygon(&sec));
-                        tools.push(make_prism(&face, d * len));
-                    }
-                }
-            }
-            EdgeKind::Circle => {
-                let sec = blend_section(e.a, e.t1, e.t2, size, mode, size2);
-                let n = 64;
-                let rings: Vec<Vec<Pnt>> = (0..n)
+                let n = 24;
+                let rings: Vec<Vec<Pnt>> = (0..=n)
                     .map(|i| {
-                        let ang = 2.0 * PI * i as f64 / n as f64;
-                        sec.iter()
-                            .map(|p| e.center + rotate_about(*p - e.center, e.axis, ang))
-                            .collect()
+                        let f = i as f64 / n as f64;
+                        let r = size + (s1 - size) * f;
+                        blend_section(a + d * (len * f), e.t1, e.t2, r, mode, size2)
                     })
                     .collect();
-                tools.push(skin(&rings, true));
+                tools.push(skin(&rings, false));
             }
+            _ => plain.push(e.clone()),
         }
+    }
+    let tol = 1e-6 * scale_of(solid.mesh());
+    let two_sizes = mode == BlendMode::Chamfer && size2.is_some_and(|d| (d - size).abs() > 1e-12);
+    for (chain, closed) in outlines(&plain, tol, two_sizes) {
+        tools.extend(outline_tools(solid, &chain, closed, size, mode, size2));
     }
     if tools.is_empty() {
         return (solid.clone(), 0);

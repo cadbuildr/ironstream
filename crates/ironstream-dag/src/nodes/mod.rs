@@ -1526,10 +1526,10 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
     let cap = |m: &mut TriMesh, loop_: &[Pnt], forward: bool| {
         let face = Face::new(make_polygon(loop_));
         let fwd_n = newell(loop_);
-        for t in face.triangulate() {
-            let tn = (t[1] - t[0]).cross(t[2] - t[0]);
-            let same = tn.dot(fwd_n) >= 0.0;
-            if same == forward {
+        let tris = face.triangulate();
+        let turned: f64 = tris.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).dot(fwd_n)).sum();
+        for t in tris {
+            if (turned >= 0.0) == forward {
                 m.push_triangle(t[0], t[1], t[2]);
             } else {
                 m.push_triangle(t[0], t[2], t[1]);
@@ -2861,7 +2861,16 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     // `top_frame` up to the (assembly-positioned) part frame, so operation
     // solids are world-placed. Applying the part frame again put assembly
     // parts at twice their offset (LegoRow, gear_pair, Playground, PrusaI3).
-    let solid = body.cleaned(1e-6);
+    let mut solid = body.cleaned(1e-6);
+    // a part of open surfaces is a sheet
+    let open_sheet = |o: &String| {
+        state.operations.get(o).is_some_and(|op| {
+            op.solid.is_sheet() || (matches!(op.shape, OpShape::Sheet(_)) && op.solid.open_edges() > 0)
+        })
+    };
+    if op_ids.iter().any(open_sheet) {
+        solid.mark_sheet();
+    }
     // replicad exports a DXF for a part whose body is the flat solid itself:
     // its one built operation is a `SheetMetalToSolid` of an `Unfold`.
     let built: Vec<&String> = op_ids
@@ -2905,7 +2914,9 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     state.part_order.push(id.to_string());
 }
 
-/// Whether two solids are the same geometry (equal bounds and volume).
+/// Whether two solids are the same geometry: equal bounds and volume, and
+/// equal corners. Bounds and volume alone also match a slot at +60 degrees and
+/// its mirror image at -60.
 fn same_solid(a: &Solid, b: &Solid) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
@@ -2919,6 +2930,37 @@ fn same_solid(a: &Solid, b: &Solid) -> bool {
         (ba.min[k] - bb.min[k]).abs() < 1e-9 * span && (ba.max[k] - bb.max[k]).abs() < 1e-9 * span
     }) && (a.volume() - b.volume()).abs() < 1e-9 * a.volume().abs().max(1e-12)
         && a.mesh().tris.len() == b.mesh().tris.len()
+        && [Pnt::new(0.3713, 0.5291, 0.7629), Pnt::new(-0.6173, 0.7411, 0.2639)]
+            .iter()
+            .all(|d| {
+                // corner heights along a direction no design is symmetric about
+                let heights = |s: &Solid| {
+                    let m = s.mesh();
+                    let mut h: Vec<f64> = m.tris.iter().flatten().map(|i| m.verts[*i].dot(*d)).collect();
+                    h.sort_by(f64::total_cmp);
+                    h.dedup_by(|a, b| (*a - *b).abs() < 1e-8 * span);
+                    h
+                };
+                let (ha, hb) = (heights(a), heights(b));
+                ha.len() == hb.len() && ha.iter().zip(&hb).all(|(x, y)| (x - y).abs() < 1e-8 * span)
+            })
+}
+
+#[cfg(test)]
+mod same_solid_tests {
+    use super::*;
+
+    #[test]
+    fn a_mirrored_slot_is_another_slot() {
+        let turned = |deg: f64| {
+            let slot = make_box(Pnt::new(-12.0, -0.7, 0.0), 24.0, 1.4, 30.0);
+            let z = Ax1::new(Pnt::origin(), Pnt::new(0.0, 0.0, 1.0));
+            slot.transformed(&Trsf::rotation(z, deg.to_radians()))
+        };
+        assert!(same_solid(&turned(60.0), &turned(60.0)));
+        assert!(same_solid(&turned(60.0), &turned(240.0)));
+        assert!(!same_solid(&turned(60.0), &turned(-60.0)));
+    }
 }
 
 /// Combine a run of plain operations into `body`: each stretch of

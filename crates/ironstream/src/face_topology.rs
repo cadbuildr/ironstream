@@ -130,28 +130,10 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
 
     // -- canonical vertices (coincident positions share an id) -------------
     let weld = (diag * 1e-7).max(1e-9);
-    let inv = 1.0 / weld;
-    let mut canon_of: HashMap<(i64, i64, i64), u32> = HashMap::with_capacity(m.verts.len());
-    let mut cpos: Vec<Pnt> = Vec::new();
-    let canon: Vec<u32> = m
-        .verts
-        .iter()
-        .map(|p| {
-            let k = (
-                (p.x * inv).round() as i64,
-                (p.y * inv).round() as i64,
-                (p.z * inv).round() as i64,
-            );
-            *canon_of.entry(k).or_insert_with(|| {
-                cpos.push(*p);
-                (cpos.len() - 1) as u32
-            })
-        })
-        .collect();
-    drop(canon_of);
+    let (cpos, canon) = crate::mesh::weld_map(&m.verts, weld);
     let tri_v = |t: usize| -> [u32; 3] {
         let [a, b, c] = m.tris[t];
-        [canon[a], canon[b], canon[c]]
+        [canon[a] as u32, canon[b] as u32, canon[c] as u32]
     };
 
     // -- triangle normals (None: degenerate) ---------------------------------

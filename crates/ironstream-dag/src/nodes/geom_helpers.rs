@@ -361,10 +361,31 @@ pub const SPLINE_MAX_PER_SPAN: usize = 16;
 /// segment instead of sixteen: the 47-point airfoil of a Mini 6.50 rudder
 /// went from ~1,500 edges to a few hundred, and the union of its extrusions
 /// from seconds to milliseconds (cadbuildr/monorepo#1884).
+///
+/// The angle alone lets a long shallow span stray from its curve by more than
+/// a thin wall is thick, and by a different amount on each side of it: no
+/// segment is further off than `SPLINE_CHORD_OFF` of the curve's extent.
 /// Returns the points and the spans they were sampled from.
 pub fn interpolate_spline_adaptive(pts: &[P2], mp: &MeshParams) -> (Vec<P2>, Vec<Span>) {
-    interpolate_spline_with(pts, |span| spline_span_steps(span, mp))
+    let extent = |f: fn(&P2) -> f64| {
+        let (lo, hi) = pts.iter().map(f).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+            (l.min(x), h.max(x))
+        });
+        hi - lo
+    };
+    let off = SPLINE_CHORD_OFF * extent(|p| p.x).hypot(extent(|p| p.y));
+    interpolate_spline_with(pts, |span| {
+        let [c0, c1, c2, c3] = span;
+        let bend = |a: P2, b: P2, c: P2| (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y);
+        // a cubic cut into n even steps strays at most 6 * bend / 8n^2
+        let chord = (0.75 * bend(c0, c1, c2).max(bend(c1, c2, c3)) / off).sqrt();
+        let chord = if chord.is_finite() { (chord - 1e-6).ceil() as usize } else { 1 };
+        spline_span_steps(span, mp).max(chord.min(SPLINE_MAX_PER_SPAN))
+    })
 }
+
+/// How far a sampled spline may run off its curve, of the curve's extent.
+const SPLINE_CHORD_OFF: f64 = 5e-4;
 
 /// Segments for one cubic span `[c0, c1, c2, c3]` (Bezier control points):
 /// the angle its tangent turns through, cut at the angular step a circle of

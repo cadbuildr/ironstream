@@ -64,13 +64,14 @@ pub fn triangulate_face(face: &Face) -> Vec<[Pnt; 3]> {
         flat.extend(l.iter().map(|p| p.1));
     }
     let tris2d: Vec<[usize; 3]> = crate::earcut::earcut(&flat, &starts);
+    let ccw = crate::earcut::turned(&flat, &tris2d) >= 0.0;
     let mut out = Vec::with_capacity(tris2d.len());
     for [ia, ib, ic] in tris2d {
         let a = pts3d[ia];
         let b = pts3d[ib];
         let c = pts3d[ic];
         // Orient CCW about the face normal.
-        if (b - a).cross(c - a).dot(n) >= 0.0 {
+        if ccw {
             out.push([a, b, c]);
         } else {
             out.push([a, c, b]);

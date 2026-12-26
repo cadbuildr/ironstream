@@ -263,11 +263,12 @@ fn tessellate_planar(f: &BFace, out: &mut TriMesh) {
         }
     }
     let ccw = area2_uv(outer) > 0.0;
-    for [ia, ib, ic] in crate::earcut::earcut(&flat, &starts) {
+    let tris = crate::earcut::earcut(&flat, &starts);
+    let same = (crate::earcut::turned(&flat, &tris) > 0.0) == ccw;
+    for [ia, ib, ic] in tris {
         let (a, b, c) = (flat[ia], flat[ib], flat[ic]);
-        let tri_ccw = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0;
         let p = |q: [f64; 2]| f.surface.value(q[0], q[1]);
-        if tri_ccw == ccw {
+        if same {
             push_tri(out, p(a), p(b), p(c), f.sense);
         } else {
             push_tri(out, p(a), p(c), p(b), f.sense);
@@ -1057,21 +1058,25 @@ pub fn drill_through(a: &BSolid, origin: Pnt, dir: Pnt, radius: f64) -> Option<B
     }
     punches.sort_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
 
+    let axis = Ax3::from_origin_normal(origin, dir, dir.any_perpendicular());
     // rebuild: punched faces gain a hole loop; barrels span crossing pairs
     let mut faces: Vec<BFace> = Vec::new();
     for (fi, f) in a.faces.iter().enumerate() {
         if let Some(&(_, t)) = punches.iter().find(|&&(pfi, _)| pfi == fi) {
             let Surface::Plane { placement } = &f.surface else { unreachable!() };
+            // the rim is the bore's own points, so that wall and face share
+            // them however the face's axes are turned about the drill's; it
+            // runs against the outer loop's direction in uv
             let hit = origin + dir * t;
-            let d = hit - placement.location;
-            let (cu, cv) = (d.dot(placement.x_dir), d.dot(placement.y_dir));
-            // hole opposes the outer loop's orientation in uv
             let outer_ccw = area2_uv(&f.loops[0]) > 0.0;
-            let sign = if outer_ccw { -1.0 } else { 1.0 };
+            let along = placement.z_dir.dot(dir) > 0.0;
+            let sign = if outer_ccw == along { -1.0 } else { 1.0 };
             let hole: UvLoop = (0..n_seg)
                 .map(|i| {
                     let th = sign * 2.0 * PI * i as f64 / n_seg as f64;
-                    (cu + radius * th.cos(), cv + radius * th.sin())
+                    let p = hit + (axis.x_dir * th.cos() + axis.y_dir * th.sin()) * radius;
+                    let d = p - placement.location;
+                    (d.dot(placement.x_dir), d.dot(placement.y_dir))
                 })
                 .collect();
             let mut nf = f.clone();
@@ -1081,7 +1086,6 @@ pub fn drill_through(a: &BSolid, origin: Pnt, dir: Pnt, radius: f64) -> Option<B
             faces.push(f.clone());
         }
     }
-    let axis = Ax3::from_origin_normal(origin, dir, dir.any_perpendicular());
     for pair in punches.chunks(2) {
         let (t0, t1) = (pair[0].1, pair[1].1);
         faces.push(BFace::new(
