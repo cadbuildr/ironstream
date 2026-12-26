@@ -329,7 +329,10 @@ impl<'a> Ctx<'a> {
                 && self.locally_inside(a, b)
                 && self.locally_inside(b, a)
             {
+                // both corners cut off, not just the first as mapbox does: an
+                // outline edge without a triangle is a hole in the solid
                 self.out.push([self.n[a].i, self.n[p].i, self.n[b].i]);
+                self.out.push([self.n[p].i, self.n[pn].i, self.n[b].i]);
                 self.remove(p);
                 self.remove(pn);
                 p = b;
@@ -437,8 +440,16 @@ impl<'a> Ctx<'a> {
             }
             a = self.n[a].next;
             if a == start {
-                return;
+                break;
             }
+        }
+        // No diagonal fits: what is left crosses itself. mapbox leaves it out;
+        // a fan covers it, folded or not, so that no outline edge stays open.
+        let mut p = self.n[start].next;
+        while self.n[p].next != start && p != start {
+            let next = self.n[p].next;
+            self.out.push([self.n[start].i, self.n[p].i, self.n[next].i]);
+            p = next;
         }
     }
 
@@ -538,8 +549,24 @@ impl<'a> Ctx<'a> {
 /// Triangulate a polygon given as 2D points: `pts[..hole_starts[0]]` is the
 /// outer ring, each `hole_starts[k]..hole_starts[k+1]` a hole ring (either
 /// winding). Returns triangles as indices into `pts`.
+///
+/// The triangles all run one way round; [`turned`] says which. Never turn them
+/// one by one: where corners are in line, or the outline barely crosses
+/// itself, the sign of a single triangle's area says nothing, and one turned
+/// against its neighbours opens the surface.
 pub fn earcut(pts: &[[f64; 2]], hole_starts: &[usize]) -> Vec<[usize; 3]> {
     triangulate(pts, hole_starts, true)
+}
+
+/// Twice the signed area of a triangulation: positive when it runs
+/// counter-clockwise.
+pub fn turned(pts: &[[f64; 2]], tris: &[[usize; 3]]) -> f64 {
+    tris.iter()
+        .map(|t| {
+            let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        })
+        .sum()
 }
 
 fn triangulate(pts: &[[f64; 2]], hole_starts: &[usize], indexed: bool) -> Vec<[usize; 3]> {
@@ -602,6 +629,35 @@ mod tests {
         let tris = earcut(&pts, &[4]);
         let a: f64 = tris.iter().map(|t| tri_area(&pts, t)).sum();
         assert!((a - 84.0).abs() < 1e-9, "area {a}");
+    }
+
+    /// Every outline edge gets its triangle, also where the outline crosses
+    /// itself by a hair (a thin wall sampled differently on its two sides).
+    #[test]
+    fn an_outline_that_barely_crosses_itself_leaves_no_hole() {
+        let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [5.0, 4.999], [5.1, 5.001], [0.0, 5.0]];
+        let crossing = [[0.0, 0.0], [10.0, 0.0], [10.0, 5.0], [4.0, 5.0], [6.0, 4.9], [5.0, 5.2], [0.0, 5.0]];
+        // a wedge whose two long sides swap places near its thin end
+        let wedge: Vec<[f64; 2]> = (0..=20)
+            .map(|i| [-105.3 * i as f64, 1472.82 - 0.0949 * (i * i) as f64])
+            .chain((0..=20).rev().map(|i| [-105.3 * i as f64, 1472.566]))
+            .collect();
+        for pts in [&pts[..], &crossing[..], &wedge[..]] {
+            let mut net = std::collections::HashMap::new();
+            for t in earcut(pts, &[]) {
+                for k in 0..3 {
+                    let (a, b) = (t[k], t[(k + 1) % 3]);
+                    *net.entry((a.min(b), a.max(b))).or_insert(0) += if a < b { 1 } else { -1 };
+                }
+            }
+            let n = pts.len();
+            net.retain(|_, v| *v != 0);
+            let mut rim: Vec<_> = net.into_keys().collect();
+            rim.sort();
+            let mut want: Vec<_> = (0..n).map(|i| (i.min((i + 1) % n), i.max((i + 1) % n))).collect();
+            want.sort();
+            assert_eq!(rim, want);
+        }
     }
 
     /// Outlines of every kind the kernel hands over: plates of round holes

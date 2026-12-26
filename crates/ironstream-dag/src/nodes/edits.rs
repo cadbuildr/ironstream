@@ -976,7 +976,11 @@ pub fn op_stitch_sheets(state: &mut State, id: &str, node: &DagNode) -> bool {
     }
     let tol = 1e-6 * features::scale_of(&all);
     let m = features::orient_consistent(&all.welded(tol));
-    let solid = features::solid_from_tris(m);
+    let mut solid = features::solid_from_tris(m);
+    // surfaces that do not meet all round stay a surface
+    if solid.open_edges() > 0 {
+        solid.mark_sheet();
+    }
     state.operations.insert(
         id.to_string(),
         OpResult {

@@ -42,33 +42,69 @@ fn post_boolean(m: TriMesh) -> TriMesh {
     r.without_slits(size * SLIT_WIDTH).without_folds()
 }
 
-/// Plane tolerances a boolean tries, in order. The first suits nearly every
-/// model. Where faces almost coincide (a fillet running out into its face, two
-/// walls a hair apart) it can take a point for lying on a plane that a
-/// neighbouring polygon says it is off, and the result tears; a finer or a
-/// coarser one then usually agrees with itself.
-const EPS_TRIES: [f64; 4] = [bsp::PLANE_EPS, 1e-9, 1e-6, 1e-8];
+/// What a boolean tries, in order: the plain one, which suits nearly every
+/// model; then telling inside from outside by winding number; then both with a
+/// finer and a coarser plane tolerance. Where faces almost coincide (a fillet
+/// running out into its face, two walls a hair apart) the plain one can take a
+/// point for lying on a plane that a neighbouring polygon says it is off, and
+/// the result tears.
+const TRIES: [(f64, bool); 6] = [
+    (bsp::PLANE_EPS, false),
+    (bsp::PLANE_EPS, true),
+    (1e-9, false),
+    (1e-9, true),
+    (1e-6, false),
+    (1e-6, true),
+];
 
-/// Run a boolean and check what comes out: the surface must be closed and its
-/// volume within `range`, which the operands' volumes give. A result that
+/// Run a boolean and check what comes out: the surface must be closed, its
+/// volume within `range`, which the operands' volumes give, and sample points
+/// must be on the side the operands put them ([`crate::winding`]). A result that
 /// fails is tried again with the next tolerance; if none passes, the one
-/// nearest to closed is kept. `operands` that are open themselves are not
-/// worth another try.
-fn checked(operands: &[&TriMesh], range: (f64, f64), run: impl Fn(f64) -> TriMesh) -> TriMesh {
+/// with the least wrong is kept.
+///
+/// `inside`: whether a point is in the result, given which operands it is in.
+fn checked(
+    operands: &[&TriMesh],
+    range: (f64, f64),
+    inside: fn(&[bool]) -> bool,
+    run: impl Fn(f64) -> TriMesh,
+) -> TriMesh {
     let slack = 1e-6 * range.1.abs().max(range.0.abs());
-    let mut best: Option<((bool, usize), TriMesh)> = None;
-    for (i, &eps) in EPS_TRIES.iter().enumerate() {
-        let m = post_boolean(run(eps));
+    let mut best: Option<(f64, TriMesh)> = None;
+    let closed = std::cell::OnceCell::new();
+    let sound = || {
+        *closed.get_or_init(|| {
+            operands.iter().all(|o| o.torn_edge_count(WELD_TOL) == 0 && o.signed_volume() > 0.0)
+        })
+    };
+    for (i, &(eps, winding)) in TRIES.iter().enumerate() {
+        let m = post_boolean(if winding {
+            bsp::by_winding(operands, eps, inside)
+        } else {
+            run(eps)
+        });
         let v = m.signed_volume();
-        let off = !(v >= range.0 - slack && v <= range.1 + slack);
-        let fault = (off, m.torn_edge_count(WELD_TOL));
-        if fault == (false, 0) {
+        let off = (range.0 - v).max(v - range.1).max(0.0);
+        let torn = m.torn_edge_count(WELD_TOL);
+        let misread = if torn == 0 && off <= slack && sound() {
+            crate::winding::misread(operands, inside, &m)
+        } else {
+            0.0
+        };
+        if torn == 0 && off <= slack && misread == 0.0 {
             return m;
         }
+        // how much of the surface is open, how far out the volume is, and how
+        // much of the space is on the wrong side
+        let fault = torn as f64 / m.tris.len().max(1) as f64 + off / range.1.abs().max(1e-300) + misread;
         if best.as_ref().map_or(true, |(f, _)| fault < *f) {
             best = Some((fault, m));
         }
-        if i == 0 && operands.iter().any(|o| o.torn_edge_count(WELD_TOL) > 0) {
+        // one retry is enough for operands that are open themselves, and all
+        // that very large ones can afford
+        let large = || operands.iter().map(|o| o.tris.len()).sum::<usize>() > 20_000;
+        if i == 1 && (large() || !sound()) {
             break;
         }
     }
@@ -154,7 +190,7 @@ pub fn fuse(a: &Solid, b: &Solid) -> Solid {
         post_boolean(concat_meshes(ma, mb))
     } else {
         let (va, vb) = (ma.signed_volume(), mb.signed_volume());
-        checked(&[ma, mb], (va.max(vb), va + vb), |eps| bsp::union(ma, mb, eps))
+        checked(&[ma, mb], (va.max(vb), va + vb), |i| i[0] || i[1], |eps| bsp::union(ma, mb, eps))
     };
     let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
@@ -186,7 +222,7 @@ pub fn cut(a: &Solid, b: &Solid) -> Solid {
     }
     let (ma, mb) = (a.mesh(), b.mesh());
     let (va, vb) = (ma.signed_volume(), mb.signed_volume());
-    let m = checked(&[ma, mb], ((va - vb).max(0.0), va), |eps| bsp::subtract(ma, mb, eps));
+    let m = checked(&[ma, mb], ((va - vb).max(0.0), va), |i| i[0] && !i[1], |eps| bsp::subtract(ma, mb, eps));
     let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
     out.merge_hints_from(b);
@@ -245,7 +281,7 @@ pub fn common(a: &Solid, b: &Solid) -> Solid {
     }
     let (ma, mb) = (a.mesh(), b.mesh());
     let (va, vb) = (ma.signed_volume(), mb.signed_volume());
-    let m = checked(&[ma, mb], (0.0, va.min(vb)), |eps| bsp::intersect(ma, mb, eps));
+    let m = checked(&[ma, mb], (0.0, va.min(vb)), |i| i[0] && i[1], |eps| bsp::intersect(ma, mb, eps));
     let mut out = Solid::from_mesh(m);
     out.merge_hints_from(a);
     out.merge_hints_from(b);
@@ -273,7 +309,7 @@ pub fn fuse_all(solids: &[Solid]) -> Solid {
     let meshes: Vec<&TriMesh> = items.iter().map(|t| t.mesh()).collect();
     let volumes: Vec<f64> = meshes.iter().map(|m| m.signed_volume()).collect();
     let range = (volumes.iter().copied().fold(0.0, f64::max), volumes.iter().sum());
-    let mut fused = Solid::from_mesh(checked(&meshes, range, |eps| {
+    let mut fused = Solid::from_mesh(checked(&meshes, range, |i| i.contains(&true), |eps| {
         bsp::union_many(meshes[0], &meshes[1..], eps)
     }));
     for s in &items {
@@ -317,7 +353,11 @@ pub fn cut_all(a: &Solid, tools: &[Solid]) -> Solid {
             let (body, cuts) = meshes.split_last().expect("the body was just added");
             let va = body.signed_volume();
             let removed: f64 = cuts.iter().map(|t| t.signed_volume()).sum();
-            let mut out = Solid::from_mesh(checked(&meshes, ((va - removed).max(0.0), va), |eps| {
+            let mut out = Solid::from_mesh(checked(
+                &meshes,
+                ((va - removed).max(0.0), va),
+                |i| i.split_last().is_some_and(|(body, cuts)| *body && !cuts.contains(&true)),
+                |eps| {
                 bsp::subtract_many(body, cuts, eps)
             }));
             out.merge_hints_from(a);

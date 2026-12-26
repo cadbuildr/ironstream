@@ -263,11 +263,12 @@ fn tessellate_planar(f: &BFace, out: &mut TriMesh) {
         }
     }
     let ccw = area2_uv(outer) > 0.0;
-    for [ia, ib, ic] in crate::earcut::earcut(&flat, &starts) {
+    let tris = crate::earcut::earcut(&flat, &starts);
+    let same = (crate::earcut::turned(&flat, &tris) > 0.0) == ccw;
+    for [ia, ib, ic] in tris {
         let (a, b, c) = (flat[ia], flat[ib], flat[ic]);
-        let tri_ccw = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 0.0;
         let p = |q: [f64; 2]| f.surface.value(q[0], q[1]);
-        if tri_ccw == ccw {
+        if same {
             push_tri(out, p(a), p(b), p(c), f.sense);
         } else {
             push_tri(out, p(a), p(c), p(b), f.sense);

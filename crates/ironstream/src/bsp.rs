@@ -12,6 +12,7 @@
 //! recursion on a dedicated large-stack thread so big tessellations can't blow
 //! the default stack.
 
+use crate::winding::Winding;
 use crate::gp::Pnt;
 use crate::mesh::TriMesh;
 
@@ -336,6 +337,30 @@ impl Nodes {
         out
     }
 
+    /// Cut `polygon` along every partition plane it meets, and keep all of it.
+    fn pieces(&self, polygon: Polygon) -> Vec<Polygon> {
+        let mut out = Vec::new();
+        let mut work: Vec<(Option<u32>, Vec<Polygon>)> = vec![(Some(0), vec![polygon])];
+        while let Some((id, polygons)) = work.pop() {
+            let Some(node) = id.and_then(|i| self.nodes.get(i as usize)) else {
+                out.extend(polygons);
+                continue;
+            };
+            let (mut cf, mut cb, mut front, mut back) = (vec![], vec![], vec![], vec![]);
+            for p in polygons {
+                split_owned(&node.plane, p, &mut cf, &mut cb, &mut front, &mut back);
+            }
+            front.extend(cf);
+            back.extend(cb);
+            for (child, polygons) in [(node.front, front), (node.back, back)] {
+                if !polygons.is_empty() {
+                    work.push((child, polygons));
+                }
+            }
+        }
+        out
+    }
+
     fn invert(&mut self) {
         for node in &mut self.nodes {
             node.plane.flip();
@@ -606,6 +631,78 @@ pub fn intersect(a: &TriMesh, b: &TriMesh, eps: f64) -> TriMesh {
     })
 }
 
+/// The same booleans, slower and sturdier, for operands the trees misread.
+///
+/// Clipping discards a piece on the word of the last plane it met, and where
+/// faces almost coincide that can be the wrong one: a strip goes missing from
+/// an otherwise sound result. Here the trees only cut the boundaries where
+/// they cross; what each piece borders is read off the operands' winding
+/// numbers just in front of it and just behind it. `inside` says whether a
+/// point is in the result, given which operands it is in; a piece bounds the
+/// result where that answer changes across it.
+pub fn by_winding(
+    operands: &[&TriMesh],
+    eps: f64,
+    inside: impl Fn(&[bool]) -> bool + Send + 'static,
+) -> TriMesh {
+    let polys: Vec<Vec<Polygon>> = operands.iter().map(|m| mesh_to_polygons(m, eps)).collect();
+    let solids: Vec<Winding> = operands.iter().map(|m| Winding::new(m)).collect();
+    run_csg(move || {
+        let trees: Vec<Tree> = polys.iter().map(|p| Tree::new(p)).collect();
+        let mut out = Vec::new();
+        for (i, own) in polys.into_iter().enumerate() {
+            for poly in own {
+                let (lo, hi) = poly_aabb(&poly);
+                let size = (0..3).map(|k| trees[i].hi[k] - trees[i].lo[k]).fold(0.0, f64::max);
+                let step = (5.0 * eps).max(2e-7 * size);
+                let near: Vec<usize> = (0..trees.len())
+                    .filter(|&j| {
+                        let t = &trees[j];
+                        j != i && (0..3).all(|k| lo[k] <= t.hi[k] + step && t.lo[k] <= hi[k] + step)
+                    })
+                    .collect();
+                let mut pieces = vec![poly.clone()];
+                for &j in near.iter().filter(|&&j| solids[j].meets(&lo, &hi, step)) {
+                    pieces = pieces.into_iter().flat_map(|p| trees[j].root.pieces(p)).collect();
+                }
+                let sides: Vec<i8> = pieces
+                    .iter()
+                    .map(|p| {
+                        let n = p.verts.len() as f64;
+                        let c = p.verts.iter().fold(Pnt::origin(), |a, v| a + *v) * (1.0 / n);
+                        let (mut front, mut back) = (vec![false; solids.len()], vec![false; solids.len()]);
+                        back[i] = true;
+                        for &j in &near {
+                            front[j] = solids[j].contains(c + poly.plane.n * step);
+                            back[j] = solids[j].contains(c - poly.plane.n * step);
+                            // a face two operands share comes from the first
+                            if j < i && front[j] != back[j] {
+                                return 0;
+                            }
+                        }
+                        inside(&back) as i8 - inside(&front) as i8
+                    })
+                    .collect();
+                // cut only what is kept in part
+                let whole = sides.iter().all(|s| *s == sides[0]).then(|| sides[0]);
+                let kept = match whole {
+                    Some(side) => vec![(poly, side)],
+                    None => pieces.into_iter().zip(sides).collect(),
+                };
+                for (mut p, side) in kept {
+                    if side < 0 {
+                        p.flip();
+                    }
+                    if side != 0 {
+                        out.push(p);
+                    }
+                }
+            }
+        }
+        polygons_to_mesh(&out)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,11 +800,11 @@ mod tests {
             let meshes: Vec<TriMesh> = order.iter().map(mesh).collect();
             let tools: Vec<&TriMesh> = meshes[1..].iter().collect();
             let all = cells(&|c| order.iter().any(|b| inside(c, b)));
-            let v = union_many(&meshes[0], &tools).signed_volume();
+            let v = union_many(&meshes[0], &tools, PLANE_EPS).signed_volume();
             assert!((v - all).abs() < 1e-6, "union, shift {shift}: {v}, not {all}");
             let left =
                 cells(&|c| inside(c, &order[0]) && !order[1..].iter().any(|b| inside(c, b)));
-            let v = subtract_many(&meshes[0], &tools).signed_volume();
+            let v = subtract_many(&meshes[0], &tools, PLANE_EPS).signed_volume();
             assert!((v - left).abs() < 1e-6, "cut, shift {shift}: {v}, not {left}");
         }
     }

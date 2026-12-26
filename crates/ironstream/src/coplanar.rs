@@ -418,21 +418,12 @@ fn retriangulate(
     if (got - want).abs() > 1e-6 * want.max(1e-12) {
         return None;
     }
-    // earcut winds all its triangles one way. Turn them together: the area of
-    // a triangle whose corners are in line is rounding noise, and its sign
-    // says nothing about which way round it goes.
-    let turned: f64 = tris
-        .iter()
-        .map(|t| {
-            let (a, b, c) = (flat[t[0]], flat[t[1]], flat[t[2]]);
-            (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-        })
-        .sum();
+    let ccw = crate::earcut::turned(&flat, &tris) >= 0.0;
     Some(
         tris.into_iter()
             .map(|t| {
                 let (a, b, c) = (ids[t[0]], ids[t[1]], ids[t[2]]);
-                if turned >= 0.0 {
+                if ccw {
                     [a, b, c]
                 } else {
                     [a, c, b]
