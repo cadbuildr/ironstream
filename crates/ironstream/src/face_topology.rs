@@ -320,16 +320,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             break;
         }
     }
-    // A sliver has no width: the triangles on its two sides touch.
-    let across: Vec<(usize, usize)> = adjacent
-        .iter()
-        .filter(|&&(s, t, _)| normals[s].is_none() || normals[t].is_none())
-        .map(|&(s, t, _)| {
-            let of = |t: usize| adopted[t].map_or(t, |x| x as usize);
-            (of(s), of(t))
-        })
-        .filter(|(a, b)| a != b)
-        .collect();
+    let across = across_slivers(&normals, &adjacent, tri_v);
     let cos_flat = COPLANAR_DEG.to_radians().cos();
     let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
     // A connected run of triangles claimed by one hint that is flat is not
@@ -507,6 +498,44 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         face_count,
         edges,
     }
+}
+
+/// Pairs of triangles that touch across slivers (triangles without a normal).
+/// A sliver has no width, and neither has a run of them side by side: two
+/// triangles on its border that share a corner lie against each other.
+fn across_slivers(
+    normals: &[Option<Pnt>],
+    adjacent: &[(usize, usize, usize)],
+    corners: impl Fn(usize) -> [u32; 3],
+) -> Vec<(usize, usize)> {
+    let mut runs = Dsu((0..normals.len() as u32).collect());
+    for &(s, t, _) in adjacent {
+        if normals[s].is_none() && normals[t].is_none() {
+            runs.union(s as u32, t as u32);
+        }
+    }
+    let mut border: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for &(s, t, _) in adjacent {
+        let (sliver, solid) = match (&normals[s], &normals[t]) {
+            (None, Some(_)) => (s, t),
+            (Some(_), None) => (t, s),
+            _ => continue,
+        };
+        for v in corners(solid) {
+            border.entry((runs.find(sliver as u32), v)).or_default().push(solid);
+        }
+    }
+    let mut out = Vec::new();
+    for tris in border.values_mut() {
+        tris.sort_unstable();
+        tris.dedup();
+        for (i, &a) in tris.iter().enumerate() {
+            out.extend(tris[i + 1..].iter().map(|&b| (a, b)));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// For each open side (`sides[open[k]]`), the canonical vertices lying on it,
@@ -722,6 +751,27 @@ mod tests {
         let tris = m.tris.iter().map(|t| (t.map(|v| m.verts[v]), 0)).collect();
         s.add_patch(crate::smooth_patch::SmoothPatch::new(tris));
         assert_eq!(face_topology(&s).face_count, 1);
+    }
+
+    #[test]
+    fn a_run_of_slivers_does_not_hide_the_face_behind_it() {
+        // two slivers side by side between the halves of one plane, the first
+        // of them also on the edge of a wall
+        let p = Pnt::new;
+        let (a, b) = (p(0.0, 0.0, 0.0), p(0.0, 9.0, 0.0));
+        let (c, d) = (p(0.0, 3.0, 0.0), p(0.0, 6.0, 0.0));
+        let mut m = crate::mesh::TriMesh::new();
+        for t in [
+            [a, c, p(0.0, 0.0, -9.0)],
+            [a, d, c],
+            [a, b, d],
+            [c, d, p(-9.0, 3.0, 0.0)],
+            [d, b, p(-9.0, 3.0, 0.0)],
+            [b, a, p(9.0, 3.0, 0.0)],
+        ] {
+            m.push_triangle(t[0], t[1], t[2]);
+        }
+        assert_eq!(face_topology(&Solid::from_mesh(m)).face_count, 2);
     }
 
     #[test]
