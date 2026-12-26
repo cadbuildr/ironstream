@@ -342,6 +342,14 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         "SYMMETRIC" | "MIDPLANE" => (-end / 2.0, end / 2.0),
         _ => (start, end),
     };
+    // It would make a body with no thickness, or none at all
+    // (cadbuildr/monorepo#1637).
+    if !cond.starts_with("THROUGH_ALL") && (end - start).abs() < 1e-9 {
+        state.error(format!(
+            "Extrusion#{id}: zero length, it starts and ends at {start}"
+        ));
+        return;
+    }
     let thin = state
         .resolve_num(&dep_id(&node.deps, "thin_wall"))
         .unwrap_or(0.0);
