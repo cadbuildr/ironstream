@@ -415,7 +415,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     for (a, b) in merges {
         dsu.union(a, b);
     }
-    // Degenerate slivers join a neighbour's face (never bridging two faces).
+    // Degenerate slivers join a neighbour's face.
     let mut adopted: Vec<Option<u32>> = vec![None; nt];
     loop {
         let mut changed = false;
@@ -437,6 +437,28 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         }
         if !changed {
             break;
+        }
+    }
+    // A sliver has no width: the triangles on its two sides touch. They are one
+    // face when they are on one surface, and stay two otherwise.
+    for &(s, t, _) in &adjacent {
+        if normals[s].is_some() && normals[t].is_some() {
+            continue;
+        }
+        let a = adopted[s].map_or(s, |x| x as usize);
+        let b = adopted[t].map_or(t, |x| x as usize);
+        let (Some(na), Some(nb)) = (normals[a], normals[b]) else {
+            continue;
+        };
+        let same = match (hint_of[a], hint_of[b]) {
+            (-1, -1) => {
+                let apart = m.verts[m.tris[b][0]] - m.verts[m.tris[a][0]];
+                na.dot(nb) >= cos_flat && apart.dot(na).abs() <= 10.0 * weld
+            }
+            (x, y) => x == y,
+        };
+        if same {
+            dsu.union(a as u32, b as u32);
         }
     }
     let mut root_id: HashMap<u32, u32> = HashMap::new();
@@ -659,5 +681,69 @@ mod tests {
             })
             .count();
         assert_eq!(closed, 2);
+    }
+
+    /// Two rectangles that share an edge, with a triangle of no height in it.
+    fn sheet_with_sliver(right: Pnt) -> Solid {
+        let p = Pnt::new;
+        let up = p(0.0, 10.0, 0.0);
+        let (a, mid, b) = (p(0.0, 0.0, 0.0), p(0.0, 5.0, 0.0), up);
+        let (l0, l1) = (p(-10.0, 0.0, 0.0), p(-10.0, 10.0, 0.0));
+        let mut m = crate::mesh::TriMesh::new();
+        for t in [
+            [l0, a, mid],
+            [l0, mid, l1],
+            [l1, mid, b],
+            [a, b, mid],
+            [a, right, right + up],
+            [a, right + up, b],
+        ] {
+            m.push_triangle(t[0], t[1], t[2]);
+        }
+        Solid::from_mesh(m)
+    }
+
+    #[test]
+    fn a_sliver_joins_one_plane_and_keeps_two_apart() {
+        let faces = |right| face_topology(&sheet_with_sliver(right)).face_count;
+        assert_eq!(faces(Pnt::new(10.0, 0.0, 0.0)), 1);
+        assert_eq!(faces(Pnt::new(0.0, 0.0, -10.0)), 2);
+    }
+
+    #[test]
+    fn corners_in_line_do_not_add_faces() {
+        use crate::brep_builder_api::{make_face, make_polygon};
+        // a plate whose sides are drawn in many short pieces
+        let mut pts = Vec::new();
+        for (x, y, dx, dy) in [(0., 0., 1., 0.), (30., 0., 0., 1.), (30., 30., -1., 0.), (0., 30., 0., -1.)] {
+            for k in 0..10 {
+                let d = 0.3 * (k * k) as f64;
+                pts.push(Pnt::new(x + dx * d, y + dy * d, 0.0));
+            }
+        }
+        let s = crate::brep_prim_api::make_prism(&make_face(make_polygon(&pts)), Pnt::new(0.0, 0.0, 4.0));
+        assert_eq!(face_topology(&s).face_count, 6);
+    }
+
+    #[test]
+    fn a_revolved_curve_is_the_one_face_its_builder_recorded() {
+        use crate::brep_builder_api::make_polygon;
+        use crate::gp::Ax1;
+        // a wavy wall sampled very unevenly, between two flat ends
+        let mut pts = vec![Pnt::new(0.0, 0.0, 0.0)];
+        for k in 0..=14 {
+            let z = 40.0 * (k as f64 / 14.0).powi(2);
+            pts.push(Pnt::new(12.0 + 4.0 * (z * 0.2).sin(), 0.0, z));
+        }
+        pts.push(Pnt::new(0.0, 0.0, 40.0));
+        let faces: Vec<Option<u32>> = (0..pts.len()).map(|i| (1..=14).contains(&i).then_some(0)).collect();
+        let s = crate::brep_prim_api::make_revol_faces(
+            &make_polygon(&pts),
+            Ax1::new(Pnt::new(0.0, 0.0, 0.0), Pnt::new(0.0, 0.0, 1.0)),
+            2.0 * std::f64::consts::PI,
+            MeshParams::default(),
+            &faces,
+        );
+        assert_eq!(face_topology(&s).face_count, 3);
     }
 }

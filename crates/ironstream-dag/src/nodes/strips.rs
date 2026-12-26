@@ -139,3 +139,31 @@ pub fn revolved(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(id: u32, kind: CurveKind) -> LoopCurve {
+        LoopCurve { id, kind }
+    }
+
+    #[test]
+    fn a_curve_is_one_face_even_across_the_first_point() {
+        let p = |x, y| Pnt::new(x, y, 0.0);
+        // the loop starts in the middle of the spline
+        let pts = [p(5.0, 1.0), p(10.0, 0.0), p(10.0, -8.0), p(0.0, -8.0), p(0.0, 0.0)];
+        let (free, line) = (CurveKind::Free, CurveKind::Line);
+        let curves = [c(0, free), c(1, line), c(2, line), c(3, line), c(0, free)];
+        let f = SkinFaces::new(&pts, &curves).unwrap().column;
+        assert_eq!(f[0], f[4]);
+        assert_eq!(f.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+    }
+
+    #[test]
+    fn a_path_starts_new_faces_at_its_corners_only() {
+        let p = |x, y| Pnt::new(x, y, 0.0);
+        let path = [p(0.0, 0.0), p(5.0, 0.0), p(10.0, 1.0), p(10.0, 9.0), p(10.5, 18.0)];
+        assert_eq!(smooth_rows(&path), vec![0, 0, 1, 1]);
+    }
+}
