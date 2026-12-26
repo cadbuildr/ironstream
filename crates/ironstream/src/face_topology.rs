@@ -296,6 +296,40 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         out
     };
     let adjacent = pairs(&groups);
+    // Degenerate slivers join a neighbour's face: `adopted` is a triangle of it.
+    let mut adopted: Vec<Option<u32>> = vec![None; nt];
+    loop {
+        let mut changed = false;
+        for &(i, j) in &groups {
+            for x in i..j {
+                let s = segs[x].2 as usize;
+                if normals[s].is_some() || adopted[s].is_some() {
+                    continue;
+                }
+                for y in i..j {
+                    let t = segs[y].2 as usize;
+                    if t != s && (normals[t].is_some() || adopted[t].is_some()) {
+                        adopted[s] = Some(adopted[t].unwrap_or(t as u32));
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A sliver has no width: the triangles on its two sides touch.
+    let across: Vec<(usize, usize)> = adjacent
+        .iter()
+        .filter(|&&(s, t, _)| normals[s].is_none() || normals[t].is_none())
+        .map(|&(s, t, _)| {
+            let of = |t: usize| adopted[t].map_or(t, |x| x as usize);
+            (of(s), of(t))
+        })
+        .filter(|(a, b)| a != b)
+        .collect();
     let cos_flat = COPLANAR_DEG.to_radians().cos();
     let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
     // A connected run of triangles claimed by one hint that is flat is not
@@ -304,7 +338,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     // annulus fits it. Such runs go back to the planar classification.
     {
         let mut hd = Dsu((0..nt as u32).collect());
-        for &(s, t, _) in &adjacent {
+        for (s, t) in adjacent.iter().map(|&(s, t, _)| (s, t)).chain(across.iter().copied()) {
             if hint_of[s] >= 0 && hint_of[s] == hint_of[t] {
                 hd.union(s as u32, t as u32);
             }
@@ -415,38 +449,8 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     for (a, b) in merges {
         dsu.union(a, b);
     }
-    // Degenerate slivers join a neighbour's face.
-    let mut adopted: Vec<Option<u32>> = vec![None; nt];
-    loop {
-        let mut changed = false;
-        for &(i, j) in &groups {
-            for x in i..j {
-                let s = segs[x].2 as usize;
-                if normals[s].is_some() || adopted[s].is_some() {
-                    continue;
-                }
-                for y in i..j {
-                    let t = segs[y].2 as usize;
-                    if t != s && (normals[t].is_some() || adopted[t].is_some()) {
-                        adopted[s] = Some(adopted[t].unwrap_or(t as u32));
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // A sliver has no width: the triangles on its two sides touch. They are one
-    // face when they are on one surface, and stay two otherwise.
-    for &(s, t, _) in &adjacent {
-        if normals[s].is_some() && normals[t].is_some() {
-            continue;
-        }
-        let a = adopted[s].map_or(s, |x| x as usize);
-        let b = adopted[t].map_or(t, |x| x as usize);
+    // The two sides of a sliver are one face when they are on one surface.
+    for &(a, b) in &across {
         let (Some(na), Some(nb)) = (normals[a], normals[b]) else {
             continue;
         };
@@ -708,6 +712,16 @@ mod tests {
         let faces = |right| face_topology(&sheet_with_sliver(right)).face_count;
         assert_eq!(faces(Pnt::new(10.0, 0.0, 0.0)), 1);
         assert_eq!(faces(Pnt::new(0.0, 0.0, -10.0)), 2);
+    }
+
+    #[test]
+    fn a_flat_strip_past_a_sliver_stays_on_its_curved_face() {
+        // a bent sheet recorded as one face: a sliver cuts off its last strip
+        let mut s = sheet_with_sliver(Pnt::new(10.0, 0.0, -1.0));
+        let m = s.mesh();
+        let tris = m.tris.iter().map(|t| (t.map(|v| m.verts[v]), 0)).collect();
+        s.add_patch(crate::smooth_patch::SmoothPatch::new(tris));
+        assert_eq!(face_topology(&s).face_count, 1);
     }
 
     #[test]
