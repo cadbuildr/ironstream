@@ -2164,6 +2164,52 @@ fn rmf(path: &[Pnt]) -> Vec<(Pnt, Pnt)> {
     out
 }
 
+/// Whether a profile swept along a helix overlaps its own next turn. Unrolled
+/// along the helix, every section is the same outline and the next turn is
+/// that outline one pitch higher.
+fn turns_overlap(profile: &[Pnt], h: &Helix) -> bool {
+    let pitch = h.pitch.abs();
+    if pitch < 1e-9 || h.height.abs() <= pitch {
+        return false;
+    }
+    let e1 = (profile[0] - h.center) - h.axis * (profile[0] - h.center).dot(h.axis);
+    if e1.norm() < 1e-9 {
+        return false;
+    }
+    let e1 = e1.normalized();
+    let e2 = h.axis.cross(e1);
+    let flat: Vec<[f64; 2]> = profile
+        .iter()
+        .map(|p| {
+            let d = *p - h.center;
+            let (x, y) = (d.dot(e1), d.dot(e2));
+            let turn = h.sign * y.atan2(x) / (2.0 * PI);
+            [x.hypot(y), d.dot(h.axis) - h.pitch * turn]
+        })
+        .collect();
+    let n = flat.len();
+    let c = flat.iter().fold([0.0; 2], |c, p| {
+        [c[0] + p[0] / n as f64, c[1] + p[1] / n as f64]
+    });
+    let inside = |q: [f64; 2]| {
+        (0..n).fold(false, |hit, i| {
+            let (a, b) = (flat[i], flat[(i + 1) % n]);
+            let crosses = (a[1] > q[1]) != (b[1] > q[1])
+                && q[0] < a[0] + (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]);
+            hit != crosses
+        })
+    };
+    // Turns that only touch, or overlap by a hair, are fine: threads do that.
+    let shrink = |p: [f64; 2]| [c[0] + (p[0] - c[0]) * 0.98, c[1] + (p[1] - c[1]) * 0.98];
+    (0..n).any(|i| {
+        let (a, b) = (flat[i], flat[(i + 1) % n]);
+        [a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]]
+            .into_iter()
+            .map(shrink)
+            .any(|q| inside([q[0], q[1] + pitch]) || inside([q[0], q[1] - pitch]))
+    })
+}
+
 /// Sweep the way the OCCT kernel does (replicad `genericSweep` with
 /// `forceProfileSpineOthogonality`): the profile is drawn on its sketch
 /// plane's axes re-origined at the path start, rotated about that point to be
@@ -2249,6 +2295,15 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
             .iter()
             .map(|p| origin + rot_vec(*p - origin, k, ang))
             .collect();
+    }
+
+    // The coil is still built, so the user sees what is wrong, but later cuts
+    // may leave it open (cadbuildr/monorepo#1618).
+    if let Some(h) = helix.filter(|h| twist == 0.0 && turns_overlap(&base, h)) {
+        state.error(format!(
+            "Sweep#{id}: the coil runs into itself, its profile overlaps the next turn at pitch {}",
+            h.pitch
+        ));
     }
 
     let last = (path.len() - 1).max(1) as f64;
