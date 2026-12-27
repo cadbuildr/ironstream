@@ -8,6 +8,7 @@
 //! resolution through [`MeshParams`]. Orientation is normalized so signed
 //! volume is positive (outward normals).
 
+use crate::smooth_patch::SmoothPatch;
 use crate::geom::Surface;
 use crate::gp::{Ax1, Ax3, Pnt, Trsf};
 use crate::mesh::TriMesh;
@@ -360,6 +361,18 @@ pub fn make_prism(face: &Face, vec: Pnt) -> Solid {
 /// `axis` through `angle` radians (use `2*PI` for a full lathe).
 // occt: BRepPrimAPI_MakeRevol
 pub fn make_revol(wire: &Wire, axis: Ax1, angle: f64, mp: MeshParams) -> Solid {
+    make_revol_faces(wire, axis, angle, mp, &[])
+}
+
+/// [`make_revol`], recording the face each edge of the profile sweeps
+/// (`edge_face[i]`: the edge from point i; `None`: not recorded).
+pub fn make_revol_faces(
+    wire: &Wire,
+    axis: Ax1,
+    angle: f64,
+    mp: MeshParams,
+    edge_face: &[Option<u32>],
+) -> Solid {
     if !wire.is_valid() {
         return Solid::empty();
     }
@@ -374,6 +387,7 @@ pub fn make_revol(wire: &Wire, axis: Ax1, angle: f64, mp: MeshParams) -> Solid {
         .collect();
 
     let mut m = TriMesh::new();
+    let mut faces = Vec::new();
     let n = wire.pts.len();
     // `rings` has segs+1 entries; for a full turn ring[segs] coincides with
     // ring[0], so connecting consecutive rings 0..segs closes the seam without
@@ -386,6 +400,10 @@ pub fn make_revol(wire: &Wire, axis: Ax1, angle: f64, mp: MeshParams) -> Solid {
             let (a, b, c, d) = (r0[i], r0[j], r1[j], r1[i]);
             m.push_triangle(a, b, c);
             m.push_triangle(a, c, d);
+            if let Some(Some(f)) = edge_face.get(i) {
+                faces.push(([a, b, c], *f));
+                faces.push(([a, c, d], *f));
+            }
         }
     }
 
@@ -400,7 +418,11 @@ pub fn make_revol(wire: &Wire, axis: Ax1, angle: f64, mp: MeshParams) -> Solid {
             m.push_triangle(t[0], t[1], t[2]);
         }
     }
-    finalize(m)
+    let mut solid = finalize(m);
+    if !faces.is_empty() {
+        solid.add_patch(SmoothPatch::new(faces));
+    }
+    solid
 }
 
 /// Max distance from any profile point to the revolution axis (controls how

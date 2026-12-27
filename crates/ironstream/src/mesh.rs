@@ -82,6 +82,75 @@ pub struct TriMesh {
     pub tris: Vec<[usize; 3]>,
 }
 
+/// The distinct points of `verts` on a grid of `tol`, and for each vertex the
+/// one it stands for (see [`TriMesh::welded`]). Vertices of one cell are one
+/// point, and two cells are joined where a vertex of each lies on the boundary
+/// between them, so the answer does not depend on the order of the vertices.
+pub(crate) fn weld_map(verts: &[Pnt], tol: f64) -> (Vec<Pnt>, Vec<usize>) {
+    use crate::fasthash::{fast_map, FastMap};
+    /// How close to a cell boundary counts as on it, as a share of a cell:
+    /// well above rounding noise, small enough that few vertices do.
+    const NEAR: f64 = 0.02;
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let inv = if tol > 0.0 { 1.0 / tol } else { 1.0e9 };
+    // cell along one axis, and the boundary the point is on, if any
+    let cell = |x: f64| -> (i64, Option<i64>) {
+        let r = (x * inv).round();
+        let off = x * inv - r;
+        let edge = if off > 0.5 - NEAR {
+            Some(r as i64)
+        } else if off < NEAR - 0.5 {
+            Some(r as i64 - 1)
+        } else {
+            None
+        };
+        (r as i64, edge)
+    };
+    let mut cells: FastMap<(i64, i64, i64), usize> = fast_map(verts.len() / 2);
+    let mut borders: FastMap<(i64, i64, i64), usize> = fast_map(0);
+    let mut first: Vec<Pnt> = Vec::new();
+    let mut up: Vec<usize> = Vec::new();
+    let mut remap = Vec::with_capacity(verts.len());
+    for v in verts {
+        let ((x, ex), (y, ey), (z, ez)) = (cell(v.x), cell(v.y), cell(v.z));
+        let id = *cells.entry((x, y, z)).or_insert_with(|| {
+            first.push(*v);
+            up.push(up.len());
+            up.len() - 1
+        });
+        if ex.is_some() || ey.is_some() || ez.is_some() {
+            // odd numbers are boundaries, even ones cells
+            let k = |c: i64, e: Option<i64>| e.map_or(2 * c, |e| 2 * e + 1);
+            let other = *borders.entry((k(x, ex), k(y, ey), k(z, ez))).or_insert(id);
+            let (a, b) = (root(&mut up, id), root(&mut up, other));
+            up[a.max(b)] = a.min(b);
+        }
+        remap.push(id);
+    }
+    // number the joined cells in order of their first vertex
+    let mut number = vec![usize::MAX; first.len()];
+    let mut out: Vec<Pnt> = Vec::with_capacity(first.len());
+    for i in 0..first.len() {
+        let r = root(&mut up, i);
+        if r == i {
+            number[i] = out.len();
+            out.push(first[i]);
+        } else {
+            number[i] = number[r];
+        }
+    }
+    for id in &mut remap {
+        *id = number[*id];
+    }
+    (out, remap)
+}
+
 impl TriMesh {
     pub fn new() -> Self {
         Self::default()
@@ -187,30 +256,21 @@ impl TriMesh {
         }
     }
 
+    /// For each vertex, a number shared by the vertices at the same point.
+    pub fn corner_ids(&self, tol: f64) -> Vec<usize> {
+        weld_map(&self.verts, tol).1
+    }
+
     /// Weld coincident vertices on a grid of `tol` and drop degenerate / exactly
     /// duplicated triangles. Keeps STL output compact and the volume integral
     /// numerically clean without changing geometry.
+    ///
+    /// Two copies of a point that differ by rounding noise can fall on either
+    /// side of a cell boundary; they still end up on the same vertex, wherever
+    /// the solid is placed.
     pub fn welded(&self, tol: f64) -> TriMesh {
-        use crate::fasthash::{fast_map, FastMap};
-        let inv = if tol > 0.0 { 1.0 / tol } else { 1.0e9 };
-        let key = |p: Pnt| -> (i64, i64, i64) {
-            (
-                (p.x * inv).round() as i64,
-                (p.y * inv).round() as i64,
-                (p.z * inv).round() as i64,
-            )
-        };
-        let mut map: FastMap<(i64, i64, i64), usize> = fast_map(self.verts.len() / 2);
-        let mut out = TriMesh::new();
-        let mut remap = Vec::with_capacity(self.verts.len());
-        for v in &self.verts {
-            let k = key(*v);
-            let idx = *map.entry(k).or_insert_with(|| {
-                out.verts.push(*v);
-                out.verts.len() - 1
-            });
-            remap.push(idx);
-        }
+        let (verts, remap) = weld_map(&self.verts, tol);
+        let mut out = TriMesh { verts, tris: Vec::with_capacity(self.tris.len()) };
         for t in &self.tris {
             let (a, b, c) = (remap[t[0]], remap[t[1]], remap[t[2]]);
             if a == b || b == c || a == c {
@@ -479,6 +539,21 @@ impl TriMesh {
             }
         }
         out
+    }
+
+    /// Edges the surface does not run across evenly: as many triangles must go
+    /// one way along an edge as the other. Zero means closed. Unlike
+    /// [`Self::open_edge_count`] it accepts two walls that touch along an edge.
+    pub fn torn_edge_count(&self, tol: f64) -> usize {
+        use crate::edge_table::{ends, EdgeTable};
+        let w = self.welded(tol);
+        EdgeTable::new(&w.tris, w.verts.len())
+            .iter()
+            .filter(|hs| {
+                let lo = ends(&w.tris, hs[0]).0.min(ends(&w.tris, hs[0]).1);
+                2 * hs.iter().filter(|&&h| ends(&w.tris, h).0 == lo).count() != hs.len()
+            })
+            .count()
     }
 
     /// Number of boundary edges (edges used by exactly one triangle). Zero for a
