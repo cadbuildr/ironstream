@@ -39,10 +39,12 @@ impl Plane {
     fn from_points(a: Pnt, b: Pnt, c: Pnt, eps: f64) -> Option<Plane> {
         let n = (b - a).cross(c - a);
         let len = n.norm();
-        // Under a nanometre high, a triangle has no direction of its own: its
-        // normal is rounding noise, and a plane cut along it goes anywhere.
+        // Below 1e-10 mm of height a triangle has no direction of its own: its
+        // normal is rounding noise, and a cut along that plane goes anywhere.
+        // Not higher: at 1e-9 a real shell loses triangles its cuts need, and
+        // builds in 24 s instead of 1.
         let longest = (b - a).norm().max((c - b).norm()).max((a - c).norm());
-        if len < 1.0e-12 || len < 1.0e-9 * longest {
+        if len < 1.0e-12 || len < 1.0e-10 * longest {
             return None; // degenerate triangle
         }
         let n = n * (1.0 / len);
@@ -711,14 +713,14 @@ mod tests {
     use super::*;
     use crate::brep_prim_api::make_box;
 
-    /// Three points 1.5 m apart and a tenth of a nanometre off one line: the
-    /// normal of such a triangle is rounding noise (a ring frame of a real
-    /// design came out with 26 open edges).
+    /// Three points spread over 1.5 m and 1e-11 mm off one line: the normal of
+    /// such a triangle is rounding noise (a ring frame of a real design came
+    /// out with 26 open edges).
     #[test]
     fn a_triangle_of_no_height_has_no_plane() {
         let (a, b) = (Pnt::origin(), Pnt::new(1500.0, 0.0, 0.0));
         let plane = |h: f64| Plane::from_points(a, b, Pnt::new(700.0, h, 0.0), PLANE_EPS);
-        assert!(plane(1.0e-10).is_none());
+        assert!(plane(1.0e-11).is_none());
         // thin is fine
         assert!(plane(1.0e-3).is_some_and(|p| (p.n.z - 1.0).abs() < 1.0e-12));
     }
