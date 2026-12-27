@@ -29,6 +29,7 @@ pub mod sheet_metal;
 mod sm_flat;
 mod sm_loft;
 mod solids_extra;
+mod pairing;
 mod strips;
 mod svg;
 mod text;
@@ -1438,15 +1439,17 @@ fn upsample_loop(pts: &[Pnt], n: usize, mut faces: Option<&mut Vec<u32>>) -> Vec
 /// along a curling spine such as a helix), and the result is flipped outward
 /// by signed volume. Mirrors castiron's `loft_solid`.
 fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
-    loft_sections_smooth(sections, None, None)
+    loft_sections_smooth(sections, None, None, false)
 }
 
 /// [`loft_sections`]; with mesh params, smooth instead of ruled; with `faces`,
-/// the solid keeps which face each strip of the skin belongs to.
+/// the solid keeps which face each strip of the skin belongs to. `paired`:
+/// point j of one section is known to go with point j of the next.
 fn loft_sections_smooth(
     sections: &[Vec<Pnt>],
     smooth: Option<&MeshParams>,
     faces: Option<SkinFaces>,
+    paired: bool,
 ) -> Solid {
     let mut faces = faces.filter(|f| f.column.len() == sections[0].len());
     let secs: Vec<&Vec<Pnt>> = sections.iter().filter(|s| s.len() >= 3).collect();
@@ -1495,28 +1498,11 @@ fn loft_sections_smooth(
             }
         })
         .collect();
-    // start each section at the index that best matches the one before
-    // (relative to the centres), so differently built loops don't twist
     let mut secs = secs;
-    for i in 1..k {
-        let (prev, cur) = (&secs[i - 1], &secs[i]);
-        let (cp, cc) = (cents[i - 1], cents[i]);
-        let best = (0..n)
-            .min_by(|&a, &b| {
-                let cost = |sh: usize| -> f64 {
-                    (0..n)
-                        .map(|j| {
-                            let v = (cur[(j + sh) % n] - cc) - (prev[j] - cp);
-                            v.dot(v)
-                        })
-                        .sum()
-                };
-                cost(a).total_cmp(&cost(b))
-            })
-            .unwrap_or(0);
-        if best != 0 {
-            let r: Vec<Pnt> = (0..n).map(|j| secs[i][(j + best) % n]).collect();
-            secs[i] = r;
+    if !paired {
+        for i in 1..k {
+            let best = pairing::first_match(&secs[i - 1], cents[i - 1], &secs[i], cents[i]);
+            secs[i].rotate_left(best);
         }
     }
     let secs = match smooth {
@@ -1526,7 +1512,7 @@ fn loft_sections_smooth(
     let k = secs.len();
     let mut m = TriMesh::new();
     if let Some(f) = faces.as_mut() {
-        f.settle_rows(&secs);
+        f.settle(&secs);
     }
     let mut strips = Vec::new();
     for (row, w) in secs.windows(2).enumerate() {
@@ -1864,7 +1850,7 @@ fn guided_loft(
             all.push(ring(&bent, o, x, y));
         }
     }
-    Some(loft_sections_smooth(&all, Some(mp), None))
+    Some(loft_sections_smooth(&all, Some(mp), None, false))
 }
 
 fn edits_part_trsf(state: &State, id: &str) -> Trsf {
@@ -1993,7 +1979,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     let faces = curves
         .and_then(|c| SkinFaces::new(&sections[0], &c))
         .map(|f| if ruled { f.ruled() } else { f });
-    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces);
+    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces, false);
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps
         let mesh = solid.mesh();
@@ -2261,6 +2247,9 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
     let nd = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized();
     let yd = nd.cross(xd);
     let origin = path[0];
+    let reach = local.iter().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    let step = 2.0 * PI / state.mesh_params.segs_for(reach) as f64;
+    let path = strips::finer(path, twist, step);
     let mut base: Vec<Pnt> = local.iter().map(|p| origin + xd * p.x + yd * p.y).collect();
 
     let helix = helix_local;
@@ -2355,7 +2344,7 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
         }
         solid
     } else {
-        loft_sections_smooth(&sections, None, faces)
+        loft_sections_smooth(&sections, None, faces, true)
     };
     let shape = match helix {
         Some(h) if twist == 0.0 => OpShape::Helical(crate::thread::HelicalSweep {

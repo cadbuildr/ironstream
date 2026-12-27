@@ -14,6 +14,10 @@ use super::loft_sheet::smooth_joint;
 /// A path or outline turning by more than this (degrees) has a corner there.
 const CORNER_DEG: f64 = 30.0;
 
+/// A joint this part of whose length (one in so many) is sharp is an edge: a
+/// bevel may run out to nothing along a plank.
+const SHARP_PART: usize = 5;
+
 /// Gaps between sections that differ by more than this are two stretches.
 const MAX_GAP_RATIO: f64 = 2.5;
 
@@ -25,6 +29,9 @@ pub struct SkinFaces {
     /// end, the first.
     row: Vec<u32>,
     count: u32,
+    /// Of each face, whether it is drawn as straight edges: that they are
+    /// facets of one curve is a guess from the outline.
+    faceted: Vec<bool>,
     /// Straight from section to section: the rows follow from the sections.
     ruled: bool,
 }
@@ -38,10 +45,15 @@ impl SkinFaces {
         }
         let column = curve_faces(loop_, curves);
         let count = column.iter().max()? + 1;
+        let mut faceted = vec![false; count as usize];
+        for (f, c) in column.iter().zip(curves) {
+            faceted[*f as usize] = c.kind == CurveKind::Line;
+        }
         Some(SkinFaces {
             column,
             row: Vec::new(),
             count,
+            faceted,
             ruled: false,
         })
     }
@@ -57,11 +69,49 @@ impl SkinFaces {
         }
     }
 
-    /// Rows of a ruled skin, once its sections have matching points.
-    pub fn settle_rows(&mut self, sections: &[Vec<Pnt>]) {
+    /// What only the finished skin shows, once its sections have matching
+    /// points: the rows of a ruled one, and edges sharper than the outline.
+    pub fn settle(&mut self, sections: &[Vec<Pnt>]) {
         if self.ruled {
             self.row = ruled_rows(sections);
         }
+        self.split_at_edges(sections);
+    }
+
+    /// Facets nearly in line in the outline can meet at a sharp edge on the
+    /// skin: a thread groove leaves the land at 26 degrees across a screw and
+    /// at 65 square to the thread.
+    fn split_at_edges(&mut self, sections: &[Vec<Pnt>]) {
+        let n = self.column.len();
+        let gaps = sections.len() - 1;
+        let cos = CORNER_DEG.to_radians().cos();
+        let normal = |w: &[Vec<Pnt>], i: usize| {
+            let j = (i + 1) % n;
+            (w[1][j] - w[0][i]).cross(w[1][i] - w[0][j])
+        };
+        let sharp = |i: usize| {
+            let turned = |w: &&[Vec<Pnt>]| {
+                let (a, b) = (normal(w, i), normal(w, (i + 1) % n));
+                a.dot(b) < cos * a.norm() * b.norm()
+            };
+            SHARP_PART * sections.windows(2).filter(turned).count() > gaps
+        };
+        let ends: Vec<bool> = (0..n)
+            .map(|i| {
+                let (f, g) = (self.column[i], self.column[(i + 1) % n]);
+                f != g || (self.faceted[f as usize] && sharp(i))
+            })
+            .collect();
+        let Some(last) = ends.iter().position(|e| *e) else {
+            return;
+        };
+        let mut face = 0;
+        for k in 1..=n {
+            let i = (last + k) % n;
+            self.column[i] = face;
+            face += ends[i] as u32;
+        }
+        self.count = face;
     }
 
     pub fn id(&self, row: usize, column: usize) -> u32 {
@@ -69,7 +119,8 @@ impl SkinFaces {
     }
 
     /// The faces of `features::skin(rings, true)`.
-    pub fn closed_skin(&self, rings: &[Vec<Pnt>]) -> SmoothPatch {
+    pub fn closed_skin(mut self, rings: &[Vec<Pnt>]) -> SmoothPatch {
+        self.split_at_edges(rings);
         let mut tris = Vec::new();
         for i in 0..rings.len() {
             let (a, b) = (&rings[i], &rings[(i + 1) % rings.len()]);
@@ -104,6 +155,23 @@ fn curve_faces(loop_: &[Pnt], curves: &[LoopCurve]) -> Vec<u32> {
         }
         out[(start + k) % n] = face;
     }
+    out
+}
+
+/// Points added to a path so that a profile twisting by `twist` over all of it
+/// turns by no more than `step` from one point to the next. A coarser skin
+/// cuts across what the profile sweeps: a ball screw's groove lost its edges.
+pub fn finer(path: Vec<Pnt>, twist: f64, step: f64) -> Vec<Pnt> {
+    let gaps = path.len().saturating_sub(1);
+    if gaps == 0 {
+        return path;
+    }
+    let parts = (twist.abs() / gaps as f64 / step - 1e-9).ceil().max(1.0) as usize;
+    let mut out = Vec::with_capacity(gaps * parts + 1);
+    for w in path.windows(2) {
+        out.extend((0..parts).map(|k| w[0] + (w[1] - w[0]) * (k as f64 / parts as f64)));
+    }
+    out.extend(path.last());
     out
 }
 
@@ -248,5 +316,72 @@ mod tests {
             p(10.5, 18.0),
         ];
         assert_eq!(smooth_rows(&path), vec![0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn a_bevel_that_runs_out_is_an_edge() {
+        let line = |id| c(id, CurveKind::Line);
+        let curves: Vec<LoopCurve> = (0..5).map(line).collect();
+        let faces = |bevelled: usize| {
+            let sections: Vec<Vec<Pnt>> = (0..11)
+                .map(|i| {
+                    let drop = if i >= 11 - bevelled { 12.0 } else { 0.5 };
+                    [
+                        (0.0, 0.0),
+                        (10.0, 0.0),
+                        (20.0, drop),
+                        (20.0, 30.0),
+                        (0.0, 30.0),
+                    ]
+                    .map(|(x, y)| Pnt::new(x, y, 50.0 * i as f64))
+                    .to_vec()
+                })
+                .collect();
+            let mut f = SkinFaces::new(&sections[0], &curves).unwrap();
+            f.settle(&sections);
+            f.count
+        };
+        assert_eq!((faces(0), faces(4)), (4, 5));
+    }
+
+    #[test]
+    fn a_shallow_groove_wound_steeply_has_edges() {
+        // a round bar with a groove that starts at 26 degrees to the land
+        let ring = |turn: f64, z: f64| -> Vec<Pnt> {
+            (0..48)
+                .map(|k| {
+                    let r = [9.58, 9.34, 9.17, 9.34, 9.58]
+                        .get(k)
+                        .copied()
+                        .unwrap_or(10.0);
+                    let a = (turn + 7.5 * k as f64).to_radians();
+                    Pnt::new(r * a.cos(), r * a.sin(), z)
+                })
+                .collect()
+        };
+        let line = |id| c(id, CurveKind::Line);
+        let curves: Vec<LoopCurve> = (0..48).map(line).collect();
+        let faces = |pitch: f64| {
+            let sections: Vec<Vec<Pnt>> = (0..60)
+                .map(|i| ring(5.0 * i as f64, pitch * i as f64 / 72.0))
+                .collect();
+            let mut f = SkinFaces::new(&sections[0], &curves).unwrap();
+            f.settle(&sections);
+            let ids: std::collections::HashSet<_> = f.column.iter().copied().collect();
+            assert_eq!(ids.len(), f.count as usize);
+            ids.len()
+        };
+        assert_eq!(faces(1e6), 1, "a straight flute this shallow is smooth");
+        assert!(faces(5.0) >= 2, "wound at 5 mm a turn it has edges");
+    }
+
+    #[test]
+    fn a_twisting_path_gets_the_points_it_needs() {
+        let line = || -> Vec<Pnt> { (0..4).map(|i| Pnt::new(0.0, 0.0, i as f64)).collect() };
+        assert_eq!(finer(line(), 0.0, 0.1).len(), 4);
+        assert_eq!(finer(line(), 0.3, 0.1).len(), 4);
+        let fine = finer(line(), -0.9, 0.1);
+        assert_eq!(fine.len(), 10);
+        assert!((fine[1].z - 1.0 / 3.0).abs() < 1e-12 && fine[9].z == 3.0);
     }
 }
