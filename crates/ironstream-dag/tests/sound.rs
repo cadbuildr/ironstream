@@ -313,7 +313,9 @@ fn a_fillet_round_tight_corners_has_one_face_per_corner() {
 
 /// Designs that still come out open, and with how many edges. One joins the
 /// list only with a reason, and may not get worse.
-const KNOWN_OPEN: [(&str, usize); 1] = [
+const KNOWN_OPEN: [(&str, usize); 2] = [
+    // a coil that runs into itself, cut in half: reported as an error
+    ("coil_overlapping", 528),
     // imported artwork whose outlines cross themselves: no volume to be exact about
     ("mountain_svg", 22),
 ];
