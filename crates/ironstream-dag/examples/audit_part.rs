@@ -5,7 +5,8 @@
 //!
 //! Prints one JSON line: volume, area, centroid, bbox, `torn` (mesh edges not
 //! used once in each direction), `sliver` (needle triangles), `faces`/`edges`
-//! as the viewer draws them. `--tilt` turns and moves the root first: every
+//! as the viewer draws them, `creased` (length of sharp edge inside a face: two
+//! faces drawn as one, or stairs on a smooth one). `--tilt` turns and moves the root first: every
 //! number but the centroid and the box must stay the same.
 use ironstream::prelude::*;
 use serde_json::{json, Value};
@@ -54,7 +55,7 @@ fn measure(text: &str, stl: Option<String>) -> Value {
     };
     let ms = t.elapsed().as_secs_f64() * 1e3;
     let mut all = TriMesh::new();
-    let (mut faces, mut edges) = (0u32, 0usize);
+    let (mut faces, mut edges, mut creased) = (0u32, 0usize, 0.0);
     for p in &r.parts {
         let m = p.solid.mesh();
         for t in &m.tris {
@@ -63,6 +64,7 @@ fn measure(text: &str, stl: Option<String>) -> Value {
         let topo = ironstream::face_topology::face_topology(&p.solid);
         faces += topo.face_count;
         edges += topo.edges.len();
+        creased += sharp_inside(m, &topo.tri_face);
     }
     if all.tris.is_empty() {
         return json!({ "ms": ms, "tris": 0, "errors": r.errors, "unsupported": r.unsupported });
@@ -114,8 +116,46 @@ fn measure(text: &str, stl: Option<String>) -> Value {
         "ms": ms, "tris": all.tris.len(), "vol": vol, "area": area, "c": [c.x, c.y, c.z],
         "bbox": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
         "torn": torn, "gap": gap / diag, "sliver": sliver, "nan": nan,
-        "faces": faces, "edges": edges, "errors": r.errors, "unsupported": r.unsupported,
+        "faces": faces, "edges": edges, "creased": creased, "errors": r.errors, "unsupported": r.unsupported,
     })
+}
+
+/// Length of mesh edge where two facets of one face meet at more than 45
+/// degrees. Facets under 0.05 mm high are left out: rounding turns them.
+fn sharp_inside(m: &TriMesh, face: &[u32]) -> f64 {
+    let b = m.bbox();
+    let diag = (0..3).map(|k| (b.max[k] - b.min[k]).powi(2)).sum::<f64>().sqrt();
+    // `welded` may drop triangles: match the vertices, keep the triangles
+    let cell = (1e-6 * diag).max(1e-9);
+    let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
+    let at: Vec<usize> = m
+        .verts
+        .iter()
+        .map(|v| {
+            let next = ids.len();
+            *ids.entry([v.x, v.y, v.z].map(|x| (x / cell).round() as i64)).or_insert(next)
+        })
+        .collect();
+    let mut sides: HashMap<(usize, usize), Vec<(usize, f64)>> = HashMap::new();
+    let mut normals = Vec::with_capacity(m.tris.len());
+    for (i, t) in m.tris.iter().enumerate() {
+        let v = t.map(|k| m.verts[k]);
+        let n = (v[1] - v[0]).cross(v[2] - v[0]);
+        normals.push(n * (1.0 / n.norm().max(f64::MIN_POSITIVE)));
+        for k in 0..3 {
+            let (x, y) = (at[t[k]], at[t[(k + 1) % 3]]);
+            let len = (v[(k + 1) % 3] - v[k]).norm();
+            if x != y && n.norm() > 0.05 * len {
+                sides.entry((x.min(y), x.max(y))).or_default().push((i, len));
+            }
+        }
+    }
+    let sharp = |s: &[(usize, f64)]| {
+        s.len() == 2
+            && face[s[0].0] == face[s[1].0]
+            && normals[s[0].0].dot(normals[s[1].0]) < 0.5f64.sqrt()
+    };
+    sides.values().filter(|s| sharp(s)).map(|s| s[0].1).sum()
 }
 
 fn write_binary_stl_bytes(m: &TriMesh) -> Vec<u8> {
