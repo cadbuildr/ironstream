@@ -14,6 +14,9 @@ use super::loft_sheet::smooth_joint;
 /// A path or outline turning by more than this (degrees) has a corner there.
 const CORNER_DEG: f64 = 30.0;
 
+/// Gaps between sections that differ by more than this are two stretches.
+const MAX_GAP_RATIO: f64 = 2.5;
+
 /// The faces of a skin through section loops.
 pub struct SkinFaces {
     /// Face of each edge of the first section.
@@ -22,6 +25,8 @@ pub struct SkinFaces {
     /// end, the first.
     row: Vec<u32>,
     count: u32,
+    /// Straight from section to section: the rows follow from the sections.
+    ruled: bool,
 }
 
 impl SkinFaces {
@@ -37,11 +42,26 @@ impl SkinFaces {
             column,
             row: Vec::new(),
             count,
+            ruled: false,
         })
     }
 
     pub fn with_rows(self, row: Vec<u32>) -> Self {
         SkinFaces { row, ..self }
+    }
+
+    pub fn ruled(self) -> Self {
+        SkinFaces {
+            ruled: true,
+            ..self
+        }
+    }
+
+    /// Rows of a ruled skin, once its sections have matching points.
+    pub fn settle_rows(&mut self, sections: &[Vec<Pnt>]) {
+        if self.ruled {
+            self.row = ruled_rows(sections);
+        }
     }
 
     pub fn id(&self, row: usize, column: usize) -> u32 {
@@ -103,6 +123,36 @@ pub fn smooth_rows(path: &[Pnt]) -> Vec<u32> {
     out
 }
 
+/// The stretch of a ruled skin each gap between two sections is on. Many
+/// sections close together stand for a curved skin, which is one face; it
+/// breaks where it bends, or where long gaps meet short ones (a straight
+/// stretch and a bend).
+fn ruled_rows(sections: &[Vec<Pnt>]) -> Vec<u32> {
+    let cos = CORNER_DEG.to_radians().cos();
+    let goes_on = |a: &[Pnt], b: &[Pnt], c: &[Pnt]| {
+        let (mut before, mut after) = (0.0, 0.0);
+        for ((p, q), r) in a.iter().zip(b).zip(c) {
+            let (u, v) = (*q - *p, *r - *q);
+            let (lu, lv) = (u.norm(), v.norm());
+            if u.dot(v) < cos * lu * lv {
+                return false;
+            }
+            before += lu;
+            after += lv;
+        }
+        f64::max(before, after) <= MAX_GAP_RATIO * f64::min(before, after)
+    };
+    let mut row = 0;
+    let mut out = vec![0];
+    for w in sections.windows(3) {
+        if !goes_on(&w[0], &w[1], &w[2]) {
+            row += 1;
+        }
+        out.push(row);
+    }
+    out
+}
+
 /// Face of each edge of the revolved `profile`, `drawn` clipped at the axis.
 /// Edges that revolve to a cylinder, a plane or (arcs) a torus or sphere are
 /// left to the solid's analytic hints, which also join equal surfaces of
@@ -118,7 +168,10 @@ pub fn revolved(
     };
     let faces = curve_faces(drawn, &curves);
     let (n, dir) = (profile.len(), axis.direction.normalized());
-    let size = profile.iter().map(|p| (*p - profile[0]).norm()).fold(0.0, f64::max);
+    let size = profile
+        .iter()
+        .map(|p| (*p - profile[0]).norm())
+        .fold(0.0, f64::max);
     let tol = 1e-7 * size;
     (0..n)
         .map(|i| {
@@ -152,7 +205,13 @@ mod tests {
     fn a_curve_is_one_face_even_across_the_first_point() {
         let p = |x, y| Pnt::new(x, y, 0.0);
         // the loop starts in the middle of the spline
-        let pts = [p(5.0, 1.0), p(10.0, 0.0), p(10.0, -8.0), p(0.0, -8.0), p(0.0, 0.0)];
+        let pts = [
+            p(5.0, 1.0),
+            p(10.0, 0.0),
+            p(10.0, -8.0),
+            p(0.0, -8.0),
+            p(0.0, 0.0),
+        ];
         let (free, line) = (CurveKind::Free, CurveKind::Line);
         let curves = [c(0, free), c(1, line), c(2, line), c(3, line), c(0, free)];
         let f = SkinFaces::new(&pts, &curves).unwrap().column;
@@ -161,9 +220,33 @@ mod tests {
     }
 
     #[test]
+    fn a_ruled_skin_breaks_where_it_bends() {
+        let square = |r: f64, z: f64| -> Vec<Pnt> {
+            [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+                .map(|(x, y): (f64, f64)| Pnt::new(x * r, y * r, z))
+                .to_vec()
+        };
+        // a gentle barrel, a shoulder, then a long straight neck
+        let skin = [
+            square(10.0, 0.0),
+            square(10.5, 5.0),
+            square(10.6, 10.0),
+            square(5.0, 11.0),
+            square(5.0, 40.0),
+        ];
+        assert_eq!(ruled_rows(&skin), vec![0, 0, 1, 2]);
+    }
+
+    #[test]
     fn a_path_starts_new_faces_at_its_corners_only() {
         let p = |x, y| Pnt::new(x, y, 0.0);
-        let path = [p(0.0, 0.0), p(5.0, 0.0), p(10.0, 1.0), p(10.0, 9.0), p(10.5, 18.0)];
+        let path = [
+            p(0.0, 0.0),
+            p(5.0, 0.0),
+            p(10.0, 1.0),
+            p(10.0, 9.0),
+            p(10.5, 18.0),
+        ];
         assert_eq!(smooth_rows(&path), vec![0, 0, 1, 1]);
     }
 }

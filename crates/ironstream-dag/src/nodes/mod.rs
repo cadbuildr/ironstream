@@ -1525,6 +1525,9 @@ fn loft_sections_smooth(
     };
     let k = secs.len();
     let mut m = TriMesh::new();
+    if let Some(f) = faces.as_mut() {
+        f.settle_rows(&secs);
+    }
     let mut strips = Vec::new();
     for (row, w) in secs.windows(2).enumerate() {
         let (s0, s1) = (&w[0], &w[1]);
@@ -1987,11 +1990,9 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         );
         return;
     }
-    let faces = curves.and_then(|c| SkinFaces::new(&sections[0], &c)).map(|f| {
-        // a ruled loft breaks at every section
-        let rows = if ruled { sections.len() - 1 } else { 0 };
-        f.with_rows((0..rows as u32).collect())
-    });
+    let faces = curves
+        .and_then(|c| SkinFaces::new(&sections[0], &c))
+        .map(|f| if ruled { f.ruled() } else { f });
     let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces);
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps

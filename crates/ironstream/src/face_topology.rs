@@ -351,7 +351,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
                 }
             }
         }
-        let across = across_slivers(&normals, &adjacent, tri_v);
+        let across = across_slivers(&normals, &adjacent, &segs, &cpos, weld);
         let cos_flat = COPLANAR_DEG.to_radians().cos();
         let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
         // A connected run of triangles claimed by one hint that is flat is not
@@ -603,11 +603,13 @@ fn specks(
 
 /// Pairs of triangles that touch across slivers (triangles without a normal).
 /// A sliver has no width, and neither has a run of them side by side: two
-/// triangles on its border that share a corner lie against each other.
+/// triangles on its border lie against each other where their sides overlap.
 fn across_slivers(
     normals: &[Option<Pnt>],
     adjacent: &[(usize, usize, usize)],
-    corners: impl Fn(usize) -> [u32; 3],
+    segs: &[(u32, u32, u32)],
+    cpos: &[Pnt],
+    weld: f64,
 ) -> Vec<(usize, usize)> {
     let mut runs = Dsu((0..normals.len() as u32).collect());
     for &(s, t, _) in adjacent {
@@ -615,31 +617,68 @@ fn across_slivers(
             runs.union(s as u32, t as u32);
         }
     }
-    let mut border: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
-    for &(s, t, _) in adjacent {
+    let mut border: BTreeMap<u32, Vec<(Pnt, Pnt, usize)>> = BTreeMap::new();
+    for &(s, t, x) in adjacent {
         let (sliver, solid) = match (&normals[s], &normals[t]) {
             (None, Some(_)) => (s, t),
             (Some(_), None) => (t, s),
             _ => continue,
         };
-        for v in corners(solid) {
-            border
-                .entry((runs.find(sliver as u32), v))
-                .or_default()
-                .push(solid);
-        }
+        let (a, b) = (cpos[segs[x].0 as usize], cpos[segs[x].1 as usize]);
+        border
+            .entry(runs.find(sliver as u32))
+            .or_default()
+            .push((a, b, solid));
     }
     let mut out = Vec::new();
-    for tris in border.values_mut() {
-        tris.sort_unstable();
-        tris.dedup();
-        for (i, &a) in tris.iter().enumerate() {
-            out.extend(tris[i + 1..].iter().map(|&b| (a, b)));
+    for sides in border.values_mut() {
+        // sweep along the direction the run is longest in
+        let span = |f: fn(&Pnt) -> f64| {
+            let all = || sides.iter().flat_map(|s| [f(&s.0), f(&s.1)]);
+            all().fold(f64::NEG_INFINITY, f64::max) - all().fold(f64::INFINITY, f64::min)
+        };
+        let axes: [fn(&Pnt) -> f64; 3] = [|p| p.x, |p| p.y, |p| p.z];
+        let along = axes
+            .into_iter()
+            .max_by(|f, g| span(*f).total_cmp(&span(*g)))
+            .unwrap_or(axes[0]);
+        for s in sides.iter_mut() {
+            if along(&s.0) > along(&s.1) {
+                *s = (s.1, s.0, s.2);
+            }
+        }
+        sides.sort_by(|s, t| along(&s.0).total_cmp(&along(&t.0)).then(s.2.cmp(&t.2)));
+        for (i, s) in sides.iter().enumerate() {
+            let end = along(&s.1);
+            for t in sides[i + 1..].iter().take_while(|t| along(&t.0) <= end) {
+                if s.2 != t.2 && overlap((s.0, s.1), (t.0, t.1), 4.0 * weld) {
+                    out.push((s.2.min(t.2), s.2.max(t.2)));
+                }
+            }
         }
     }
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// Whether two segments run along one line and share a stretch of it.
+fn overlap(s: (Pnt, Pnt), t: (Pnt, Pnt), tol: f64) -> bool {
+    // measured on the longer one
+    let ((a, b), (c, d)) = if (s.1 - s.0).norm() >= (t.1 - t.0).norm() {
+        (s, t)
+    } else {
+        (t, s)
+    };
+    let len = (b - a).norm();
+    if len <= tol {
+        return false;
+    }
+    let dir = (b - a) * (1.0 / len);
+    let at = |p: Pnt| (p - a).dot(dir);
+    let off = |p: Pnt| (p - a - dir * at(p)).norm();
+    let shared = at(c).max(at(d)).min(len) - at(c).min(at(d)).max(0.0);
+    off(c) <= tol && off(d) <= tol && shared > tol.min(0.5 * (d - c).norm())
 }
 
 /// For each open side (`sides[open[k]]`), the canonical vertices lying on it,
@@ -888,6 +927,16 @@ mod tests {
         let s = crate::brep_algo_api::fuse(&drum, &pin);
         // two ends and a wall each
         assert_eq!(face_topology(&s).face_count, 6);
+    }
+
+    #[test]
+    fn sides_that_overlap_along_a_line_touch() {
+        let p = |x, y| Pnt::new(x, y, 0.0);
+        let s = (p(0.0, 0.0), p(10.0, 0.0));
+        assert!(overlap(s, (p(9.0, 0.0), p(14.0, 0.0)), 1e-3));
+        assert!(!overlap(s, (p(10.0, 0.0), p(14.0, 0.0)), 1e-3));
+        assert!(!overlap(s, (p(2.0, 1.0), p(8.0, 1.0)), 1e-3));
+        assert!(!overlap(s, (p(5.0, 0.0), p(5.0, 3.0)), 1e-3));
     }
 
     /// A quarter pipe with a small triangle raised off it where `size` says.
