@@ -332,7 +332,7 @@ fn matched_rows(sections: &[OpenCurve]) -> (Vec<Vec<Pnt>>, Vec<u32>) {
 }
 
 /// Two straight edges that are facets of one drawn curve.
-fn smooth_joint(a: &[Pnt], b: &[Pnt]) -> bool {
+pub(super) fn smooth_joint(a: &[Pnt], b: &[Pnt]) -> bool {
     if a.len() != 2 || b.len() != 2 {
         return false;
     }

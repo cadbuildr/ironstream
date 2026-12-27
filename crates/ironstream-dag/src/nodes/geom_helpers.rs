@@ -236,6 +236,53 @@ pub fn resolve_shape_loop(state: &State, shape_id: &str, plane: &Trsf) -> Option
     None
 }
 
+/// The curve each edge of [`resolve_shape_loop`]'s loop samples (the edge from
+/// point i): a face per curve is what an extrusion, revolve or sweep makes.
+pub fn shape_loop_curves(state: &State, shape_id: &str) -> Option<Vec<LoopCurve>> {
+    let Some(profile) = state.profiles.get(shape_id) else {
+        let n = |r: f64| state.mesh_params.segs_for(r);
+        let num = |id: &Option<String>| id.as_ref().and_then(|i| state.numbers.get(i).copied());
+        if let Some((_, r)) = state.circles.get(shape_id) {
+            return Some(vec![LoopCurve { id: 0, kind: CurveKind::Arc }; n(num(r)?)]);
+        }
+        let (_, a, b) = state.ellipses.get(shape_id)?;
+        let r = num(a).unwrap_or(1.0).max(num(b).unwrap_or(1.0));
+        return Some(vec![LoopCurve { id: 0, kind: CurveKind::Free }; n(r)]);
+    };
+    let mut out = Vec::new();
+    if let Some(ids) = &profile.explicit_points {
+        let known = ids.iter().filter(|i| state.points2d.contains_key(*i));
+        out.extend(known.enumerate().map(|(k, _)| LoopCurve { id: k as u32, kind: CurveKind::Line }));
+        return Some(out);
+    }
+    for (k, c) in profile.curves.iter().enumerate() {
+        // `profile_local_loop` leaves each curve's end to the next one
+        let n = curve_points(state, c).len().saturating_sub(1);
+        let kind = match c {
+            Curve2::Poly { .. } => CurveKind::Free,
+            Curve2::Arc { .. } if n > 1 => CurveKind::Arc,
+            _ => CurveKind::Line,
+        };
+        out.extend(std::iter::repeat(LoopCurve { id: k as u32, kind }).take(n));
+    }
+    Some(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CurveKind {
+    Line,
+    Arc,
+    /// A spline, a Bezier curve, an ellipse.
+    Free,
+}
+
+/// Which curve of a closed shape an edge of its sampled loop belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopCurve {
+    pub id: u32,
+    pub kind: CurveKind,
+}
+
 /// Build the sketch-local 2D loop for a profile (lines + discretized arcs).
 fn profile_local_loop(state: &State, profile: &crate::state::Profile) -> Vec<P2> {
     if let Some(ids) = &profile.explicit_points {

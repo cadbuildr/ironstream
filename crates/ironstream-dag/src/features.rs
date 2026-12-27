@@ -867,7 +867,9 @@ fn outline_tools(
     // and a tool must not overlap itself: make it two that meet half-way.
     let stops = joint.iter().filter(|j| j.is_none()).count();
     let half = (closed && stops == 1).then_some((start_at + n / 2) % n);
-    let mut tools = Vec::new();
+    let face = blend_faces(chain, closed);
+    let mut faces = Vec::new();
+    let mut tools: Vec<Solid> = Vec::new();
     let mut i = 0;
     while i < n {
         let mut rings: Vec<Vec<Pnt>> = Vec::new();
@@ -897,43 +899,45 @@ fn outline_tools(
                 }
             }
         }
-        let mut tool = skin(&rings, whole);
-        tool.add_patch(blend_faces(chain, &of, &rings, whole));
-        tools.push(tool);
+        for (at, k) in of.iter().enumerate() {
+            let (r0, r1) = (&rings[at], &rings[(at + 1) % rings.len()]);
+            for j in 1..r0.len() - 1 {
+                faces.push(([r0[j], r0[j + 1], r1[j + 1]], face[*k]));
+                faces.push(([r0[j], r1[j + 1], r1[j]], face[*k]));
+            }
+        }
+        tools.push(skin(&rings, whole));
+    }
+    // One record for the outline: a curve cut by several tools is one face.
+    if let Some(tool) = tools.first_mut() {
+        tool.add_patch(SmoothPatch::new(faces));
     }
     tools
 }
 
-/// The blend's faces, for `face_topology`: one along each straight run, one
-/// along each curve (runs of like length that turn little from one to the next).
-fn blend_faces(chain: &[Run], of: &[usize], rings: &[Vec<Pnt>], closed: bool) -> SmoothPatch {
+/// The blend's faces, for `face_topology`, by run: one along each straight run,
+/// one along each curve (runs of like length that turn little from one to the
+/// next).
+fn blend_faces(chain: &[Run], closed: bool) -> Vec<u32> {
     let curve = |i: usize, j: usize| {
-        let (p, q) = (&chain[of[i]], &chain[of[j]]);
+        let (p, q) = (&chain[i], &chain[j]);
         let turn = p.dir().dot(q.dir()).clamp(-1.0, 1.0).acos();
         let (x, y) = (p.length(), q.length());
         turn > 1e-6 && turn < FEATURE_ANGLE && x.max(y) < 3.0 * x.min(y)
     };
-    let mut face = vec![0u32; of.len()];
-    for i in 1..of.len() {
+    let mut face = vec![0u32; chain.len()];
+    for i in 1..chain.len() {
         face[i] = face[i - 1] + u32::from(!curve(i - 1, i));
     }
-    let last = face[of.len() - 1];
-    if closed && last > 0 && curve(of.len() - 1, 0) {
+    let last = face[chain.len() - 1];
+    if closed && last > 0 && curve(chain.len() - 1, 0) {
         for f in &mut face {
             if *f == last {
                 *f = 0;
             }
         }
     }
-    let mut tris = Vec::new();
-    for (i, f) in face.iter().enumerate() {
-        let (r0, r1) = (&rings[i], &rings[(i + 1) % rings.len()]);
-        for j in 1..r0.len() - 1 {
-            tris.push(([r0[j], r0[j + 1], r1[j + 1]], *f));
-            tris.push(([r0[j], r1[j + 1], r1[j]], *f));
-        }
-    }
-    SmoothPatch::new(tris)
+    face
 }
 
 /// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
