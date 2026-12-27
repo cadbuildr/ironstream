@@ -362,7 +362,11 @@ fn fit_circle_3d(pts: &[Pnt]) -> Option<(Pnt, f64)> {
     if r < 1e-12 {
         return None;
     }
-    let ok = pts.iter().all(|&p| ((p - c).norm() - r).abs() < 1e-7 * r);
+    // All on the circle and evenly spaced: a round shaft with two flats has
+    // every point on the circle too, and two long steps.
+    let step = (pts[0] - pts[pts.len() - 1]).norm();
+    let ok = pts.iter().all(|&p| ((p - c).norm() - r).abs() < 1e-7 * r)
+        && pts.windows(2).all(|w| ((w[1] - w[0]).norm() - step).abs() < 1e-6 * r);
     ok.then_some((c, r))
 }
 

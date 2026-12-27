@@ -1,0 +1,656 @@
+{
+ "version": "2.0",
+ "rootNodeId": "32bb",
+ "DAG": {
+  "446a": {
+   "type": 11,
+   "params": {
+    "value": "component_root_origin"
+   },
+   "deps": {}
+  },
+  "34f2": {
+   "type": 10,
+   "params": {
+    "value": false
+   },
+   "deps": {}
+  },
+  "ccf3": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "name": "446a",
+    "display": "34f2"
+   }
+  },
+  "ef00": {
+   "type": 11,
+   "params": {
+    "value": "part_root"
+   },
+   "deps": {}
+  },
+  "c2a2": {
+   "type": 8,
+   "params": {
+    "value": -27.0
+   },
+   "deps": {}
+  },
+  "2e54": {
+   "type": 8,
+   "params": {
+    "value": -10.0
+   },
+   "deps": {}
+  },
+  "5e12": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "c2a2",
+    "y": "2e54"
+   }
+  },
+  "5c22": {
+   "type": 8,
+   "params": {
+    "value": 27.0
+   },
+   "deps": {}
+  },
+  "219b": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "5c22",
+    "y": "2e54"
+   }
+  },
+  "ebb5": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "5e12",
+    "p2": "219b"
+   }
+  },
+  "3f23": {
+   "type": 8,
+   "params": {
+    "value": 29.121320343559642
+   },
+   "deps": {}
+  },
+  "9abd": {
+   "type": 8,
+   "params": {
+    "value": -9.121320343559642
+   },
+   "deps": {}
+  },
+  "4d30": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "3f23",
+    "y": "9abd"
+   }
+  },
+  "1f4f": {
+   "type": 8,
+   "params": {
+    "value": 30.0
+   },
+   "deps": {}
+  },
+  "4d07": {
+   "type": 8,
+   "params": {
+    "value": -7.0
+   },
+   "deps": {}
+  },
+  "8233": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "4d07"
+   }
+  },
+  "3fa0": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "219b",
+    "p2": "4d30",
+    "p3": "8233"
+   }
+  },
+  "3267": {
+   "type": 8,
+   "params": {
+    "value": 7.0
+   },
+   "deps": {}
+  },
+  "dd41": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "3267"
+   }
+  },
+  "d58f": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "8233",
+    "p2": "dd41"
+   }
+  },
+  "c45e": {
+   "type": 8,
+   "params": {
+    "value": 9.121320343559642
+   },
+   "deps": {}
+  },
+  "61de": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "3f23",
+    "y": "c45e"
+   }
+  },
+  "9e82": {
+   "type": 8,
+   "params": {
+    "value": 10.0
+   },
+   "deps": {}
+  },
+  "934e": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "5c22",
+    "y": "9e82"
+   }
+  },
+  "8f89": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "dd41",
+    "p2": "61de",
+    "p3": "934e"
+   }
+  },
+  "ad1f": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "c2a2",
+    "y": "9e82"
+   }
+  },
+  "7251": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "934e",
+    "p2": "ad1f"
+   }
+  },
+  "65de": {
+   "type": 8,
+   "params": {
+    "value": -29.121320343559642
+   },
+   "deps": {}
+  },
+  "19c9": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "65de",
+    "y": "c45e"
+   }
+  },
+  "95fe": {
+   "type": 8,
+   "params": {
+    "value": -30.0
+   },
+   "deps": {}
+  },
+  "fb73": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "3267"
+   }
+  },
+  "206a": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "ad1f",
+    "p2": "19c9",
+    "p3": "fb73"
+   }
+  },
+  "3515": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "4d07"
+   }
+  },
+  "14af": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "fb73",
+    "p2": "3515"
+   }
+  },
+  "2b9c": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "65de",
+    "y": "9abd"
+   }
+  },
+  "5a6d": {
+   "type": 30,
+   "params": {},
+   "deps": {
+    "p1": "3515",
+    "p2": "2b9c",
+    "p3": "5e12"
+   }
+  },
+  "9506": {
+   "type": 29,
+   "params": {},
+   "deps": {
+    "primitives": [
+     "ebb5",
+     "3fa0",
+     "d58f",
+     "8f89",
+     "7251",
+     "206a",
+     "14af",
+     "5a6d"
+    ]
+   }
+  },
+  "1839": {
+   "type": 8,
+   "params": {
+    "value": 0.0
+   },
+   "deps": {}
+  },
+  "14b0": {
+   "type": 11,
+   "params": {
+    "value": "xy_frame"
+   },
+   "deps": {}
+  },
+  "c32c": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "14b0",
+    "display": "34f2"
+   }
+  },
+  "3a06": {
+   "type": 11,
+   "params": {
+    "value": "xy"
+   },
+   "deps": {}
+  },
+  "c895": {
+   "type": 5,
+   "params": {},
+   "deps": {
+    "frame": "c32c",
+    "name": "3a06",
+    "display": "34f2"
+   }
+  },
+  "a487": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "1839"
+   }
+  },
+  "c080": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "a487",
+     "5e12",
+     "219b",
+     "8233",
+     "dd41",
+     "934e",
+     "ad1f",
+     "fb73",
+     "3515",
+     "4d30",
+     "61de",
+     "19c9",
+     "2b9c",
+     "ebb5",
+     "3fa0",
+     "d58f",
+     "8f89",
+     "7251",
+     "206a",
+     "14af",
+     "5a6d",
+     "9506"
+    ],
+    "origin": "a487"
+   }
+  },
+  "026c": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "9506"
+    ],
+    "start": "1f4f",
+    "end": "1839",
+    "cut": "34f2",
+    "sketch": "c080",
+    "taper": "1839"
+   }
+  },
+  "2f7c": {
+   "type": 8,
+   "params": {
+    "value": 11.0
+   },
+   "deps": {}
+  },
+  "069f": {
+   "type": 8,
+   "params": {
+    "value": 15.0
+   },
+   "deps": {}
+  },
+  "ee1a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "2f7c",
+    "y": "069f"
+   }
+  },
+  "43b5": {
+   "type": 8,
+   "params": {
+    "value": 2.5
+   },
+   "deps": {}
+  },
+  "d46b": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "ee1a",
+    "radius": "43b5"
+   }
+  },
+  "661c": {
+   "type": 8,
+   "params": {
+    "value": 40.0
+   },
+   "deps": {}
+  },
+  "306f": {
+   "type": 8,
+   "params": {
+    "value": -40.0
+   },
+   "deps": {}
+  },
+  "84fe": {
+   "type": 10,
+   "params": {
+    "value": true
+   },
+   "deps": {}
+  },
+  "8bcb": {
+   "type": 11,
+   "params": {
+    "value": "yz_frame"
+   },
+   "deps": {}
+  },
+  "5b2a": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     0.5,
+     0.5,
+     0.5,
+     0.5
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "8bcb",
+    "display": "34f2"
+   }
+  },
+  "eb25": {
+   "type": 11,
+   "params": {
+    "value": "yz"
+   },
+   "deps": {}
+  },
+  "4e43": {
+   "type": 5,
+   "params": {},
+   "deps": {
+    "frame": "5b2a",
+    "name": "eb25",
+    "display": "34f2"
+   }
+  },
+  "e0bb": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "4e43",
+    "elements": [
+     "ee1a",
+     "d46b"
+    ],
+    "origin": "a487"
+   }
+  },
+  "55c2": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "d46b"
+    ],
+    "start": "661c",
+    "end": "306f",
+    "cut": "84fe",
+    "sketch": "e0bb",
+    "taper": "1839"
+   }
+  },
+  "32bb": {
+   "type": 13,
+   "params": {
+    "anchors": []
+   },
+   "deps": {
+    "frame": "ccf3",
+    "name": "ef00",
+    "operations": [
+     "026c",
+     "55c2"
+    ],
+    "planes": [
+     "c895",
+     "4e43"
+    ]
+   }
+  }
+ },
+ "serializableNodes": {
+  "Part": 0,
+  "Assembly": 1,
+  "Extrusion": 2,
+  "Sketch": 3,
+  "Point": 4,
+  "Plane": 5,
+  "Frame": 6,
+  "Line": 7,
+  "FloatParameter": 8,
+  "IntParameter": 9,
+  "BoolParameter": 10,
+  "StringParameter": 11,
+  "SketchOrigin": 12,
+  "PartRoot": 13,
+  "AssemblyRoot": 14,
+  "Circle": 15,
+  "Rectangle": 16,
+  "Square": 17,
+  "Polygon": 18,
+  "Hole": 19,
+  "Material": 20,
+  "Ellipse": 21,
+  "Lathe": 22,
+  "Axis": 23,
+  "Hexagon": 24,
+  "Fillet": 25,
+  "Chamfer": 26,
+  "Loft": 27,
+  "Shell": 28,
+  "CustomClosedShape": 29,
+  "Arc": 30,
+  "EllipseArc": 31,
+  "Spline": 32,
+  "SVGShape": 33,
+  "Helix3D": 34,
+  "Sweep": 35,
+  "Point3D": 36,
+  "FixedTranslationConstraint": 37,
+  "InterfaceGridSpec": 38,
+  "AssemblyInterface": 39,
+  "Sphere": 40,
+  "Mirror": 41,
+  "BoundingBox": 42,
+  "Scale": 43,
+  "Offset2D": 44,
+  "Bezier": 45,
+  "BSpline": 46,
+  "Wedge": 47,
+  "Section": 48,
+  "Split": 49,
+  "Project": 50,
+  "Text": 51,
+  "Draft": 52,
+  "FullRound": 53,
+  "Anchor": 54,
+  "JointLimits": 55,
+  "RigidJoint": 56,
+  "RevoluteJoint": 57,
+  "SliderJoint": 58,
+  "CylindricalJoint": 59,
+  "PlanarJoint": 60,
+  "BallJoint": 61,
+  "PinSlotJoint": 62,
+  "ScrewJoint": 63,
+  "PartModifier": 64,
+  "Connection": 65,
+  "GearRelation": 66,
+  "RackPinionRelation": 67,
+  "ScrewRelation": 68,
+  "LinearRelation": 69,
+  "Coincident": 70,
+  "PointOnLine": 71,
+  "Horizontal": 72,
+  "Vertical": 73,
+  "Parallel": 74,
+  "Perpendicular": 75,
+  "Equal": 76,
+  "Tangent": 77,
+  "Concentric": 78,
+  "Fix": 79,
+  "Distance": 80,
+  "HorizontalDistance": 81,
+  "VerticalDistance": 82,
+  "Angle": 83,
+  "Radius": 84,
+  "Diameter": 85,
+  "LibraryRef": 86,
+  "Interface": 87
+ }
+}
