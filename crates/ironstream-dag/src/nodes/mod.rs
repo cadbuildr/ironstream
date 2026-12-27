@@ -13,7 +13,9 @@ use crate::state::{
 };
 use ironstream::geom::Surface;
 use ironstream::gp::Ax3;
+use ironstream::brep_prim_api::make_revol_faces;
 use ironstream::prelude::*;
+use ironstream::smooth_patch::SmoothPatch;
 use std::f64::consts::PI;
 
 mod curves;
@@ -27,9 +29,12 @@ pub mod sheet_metal;
 mod sm_flat;
 mod sm_loft;
 mod solids_extra;
+mod pairing;
+mod strips;
 mod svg;
 mod text;
 use geom_helpers::*;
+use strips::SkinFaces;
 
 /// Dispatch a single node to its handler. Unknown node types are recorded for
 /// coverage reporting but never abort the compile.
@@ -654,11 +659,13 @@ fn op_lathe(state: &mut State, id: &str, node: &DagNode) {
     // that produces a valid solid when revolved.
     let profile_pts = clip_profile_to_axis(&loop_pts, &axis);
     let wire = make_polygon(&profile_pts);
+    let edge_face = strips::revolved(&loop_pts, &profile_pts, shape_loop_curves(state, &shape_id), &axis);
     let angle = state
         .resolve_num(&dep_id(&node.deps, "angle"))
         .filter(|a| a.abs() > 1e-9 && a.abs() < 360.0 - 1e-9)
         .map(f64::to_radians);
-    let mut solid = make_revol(&wire, axis, angle.unwrap_or(2.0 * PI), state.mesh_params);
+    let angle_or_full = angle.unwrap_or(2.0 * PI);
+    let mut solid = make_revol_faces(&wire, axis, angle_or_full, state.mesh_params, &edge_face);
     add_revolve_hints(&mut solid, &profile_pts, &axis);
     let shape = match angle {
         None => OpShape::Revolve {
@@ -1406,7 +1413,7 @@ fn newell(pts: &[Pnt]) -> Pnt {
 
 /// Grow a closed loop to `n` points by splitting its longest edge; the
 /// original vertices (a polygon's corners) are kept.
-fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
+fn upsample_loop(pts: &[Pnt], n: usize, mut faces: Option<&mut Vec<u32>>) -> Vec<Pnt> {
     let mut v = pts.to_vec();
     while v.len() < n {
         let m = v.len();
@@ -1419,6 +1426,9 @@ fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
             .unwrap_or(0);
         let mid = (v[k] + v[(k + 1) % m]) * 0.5;
         v.insert(k + 1, mid);
+        if let Some(f) = faces.as_deref_mut() {
+            f.insert(k + 1, f[k]);
+        }
     }
     v
 }
@@ -1429,11 +1439,19 @@ fn upsample_loop(pts: &[Pnt], n: usize) -> Vec<Pnt> {
 /// along a curling spine such as a helix), and the result is flipped outward
 /// by signed volume. Mirrors castiron's `loft_solid`.
 fn loft_sections(sections: &[Vec<Pnt>]) -> Solid {
-    loft_sections_smooth(sections, None)
+    loft_sections_smooth(sections, None, None, false)
 }
 
-/// [`loft_sections`]; with mesh params, smooth instead of ruled.
-fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> Solid {
+/// [`loft_sections`]; with mesh params, smooth instead of ruled; with `faces`,
+/// the solid keeps which face each strip of the skin belongs to. `paired`:
+/// point j of one section is known to go with point j of the next.
+fn loft_sections_smooth(
+    sections: &[Vec<Pnt>],
+    smooth: Option<&MeshParams>,
+    faces: Option<SkinFaces>,
+    paired: bool,
+) -> Solid {
+    let mut faces = faces.filter(|f| f.column.len() == sections[0].len());
     let secs: Vec<&Vec<Pnt>> = sections.iter().filter(|s| s.len() >= 3).collect();
     if secs.len() < 2 {
         return Solid::empty();
@@ -1441,11 +1459,13 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
     let n = secs.iter().map(|s| s.len()).max().unwrap_or(0);
     let secs: Vec<Vec<Pnt>> = secs
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
             if s.len() == n {
                 (*s).clone()
             } else {
-                upsample_loop(s, n)
+                let first = faces.as_mut().filter(|_| i == 0);
+                upsample_loop(s, n, first.map(|f| &mut f.column))
             }
         })
         .collect();
@@ -1467,6 +1487,9 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
                 d = newell(&sections[0]);
             }
             if newell(&s).dot(d) < 0.0 {
+                if let Some(f) = faces.as_mut().filter(|_| i == 0) {
+                    f.column.reverse();
+                }
                 let mut r = vec![s[0]];
                 r.extend(s[1..].iter().rev().cloned());
                 r
@@ -1475,28 +1498,11 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
             }
         })
         .collect();
-    // start each section at the index that best matches the one before
-    // (relative to the centres), so differently built loops don't twist
     let mut secs = secs;
-    for i in 1..k {
-        let (prev, cur) = (&secs[i - 1], &secs[i]);
-        let (cp, cc) = (cents[i - 1], cents[i]);
-        let best = (0..n)
-            .min_by(|&a, &b| {
-                let cost = |sh: usize| -> f64 {
-                    (0..n)
-                        .map(|j| {
-                            let v = (cur[(j + sh) % n] - cc) - (prev[j] - cp);
-                            v.dot(v)
-                        })
-                        .sum()
-                };
-                cost(a).total_cmp(&cost(b))
-            })
-            .unwrap_or(0);
-        if best != 0 {
-            let r: Vec<Pnt> = (0..n).map(|j| secs[i][(j + best) % n]).collect();
-            secs[i] = r;
+    if !paired {
+        for i in 1..k {
+            let best = pairing::first_match(&secs[i - 1], cents[i - 1], &secs[i], cents[i]);
+            secs[i].rotate_left(best);
         }
     }
     let secs = match smooth {
@@ -1505,7 +1511,11 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
     };
     let k = secs.len();
     let mut m = TriMesh::new();
-    for w in secs.windows(2) {
+    if let Some(f) = faces.as_mut() {
+        f.settle(&secs);
+    }
+    let mut strips = Vec::new();
+    for (row, w) in secs.windows(2).enumerate() {
         let (s0, s1) = (&w[0], &w[1]);
         for i in 0..n {
             let j = (i + 1) % n;
@@ -1513,12 +1523,16 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
             // diagonal: the same way on both sides of a thin wall, which run in
             // opposite senses. Split by index, a twisted patch bulged through
             // the one behind it.
-            if s0[j].distance(s1[i]) < s0[i].distance(s1[j]) * (1.0 - 1e-9) {
-                m.push_triangle(s0[i], s0[j], s1[i]);
-                m.push_triangle(s0[j], s1[j], s1[i]);
+            let cell = if s0[j].distance(s1[i]) < s0[i].distance(s1[j]) * (1.0 - 1e-9) {
+                [[s0[i], s0[j], s1[i]], [s0[j], s1[j], s1[i]]]
             } else {
-                m.push_triangle(s0[i], s1[j], s1[i]);
-                m.push_triangle(s0[i], s0[j], s1[j]);
+                [[s0[i], s1[j], s1[i]], [s0[i], s0[j], s1[j]]]
+            };
+            for t in cell {
+                m.push_triangle(t[0], t[1], t[2]);
+                if let Some(f) = &faces {
+                    strips.push((t, f.id(row, i)));
+                }
             }
         }
     }
@@ -1526,10 +1540,10 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
     let cap = |m: &mut TriMesh, loop_: &[Pnt], forward: bool| {
         let face = Face::new(make_polygon(loop_));
         let fwd_n = newell(loop_);
-        for t in face.triangulate() {
-            let tn = (t[1] - t[0]).cross(t[2] - t[0]);
-            let same = tn.dot(fwd_n) >= 0.0;
-            if same == forward {
+        let tris = face.triangulate();
+        let turned: f64 = tris.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]).dot(fwd_n)).sum();
+        for t in tris {
+            if (turned >= 0.0) == forward {
                 m.push_triangle(t[0], t[1], t[2]);
             } else {
                 m.push_triangle(t[0], t[2], t[1]);
@@ -1542,7 +1556,11 @@ fn loft_sections_smooth(sections: &[Vec<Pnt>], smooth: Option<&MeshParams>) -> S
     if m.signed_volume() < 0.0 {
         m.flip();
     }
-    Solid::from_mesh(m)
+    let mut solid = Solid::from_mesh(m);
+    if !strips.is_empty() {
+        solid.add_patch(SmoothPatch::new(strips));
+    }
+    solid
 }
 
 /// MultiSectionSweep (OCCT pipe shell): each section stays where it is but
@@ -1560,7 +1578,7 @@ fn pipe_shell(sections: &[Vec<Pnt>], path: &[Pnt]) -> Solid {
         let sec = if sec.len() == n {
             sec.clone()
         } else {
-            upsample_loop(sec, n)
+            upsample_loop(sec, n, None)
         };
         let c = sec.iter().fold(Pnt::origin(), |a, p| a + *p) * (1.0 / sec.len() as f64);
         let n0 = newell(&sec).normalized();
@@ -1832,7 +1850,7 @@ fn guided_loft(
             all.push(ring(&bent, o, x, y));
         }
     }
-    Some(loft_sections_smooth(&all, Some(mp)))
+    Some(loft_sections_smooth(&all, Some(mp), None, false))
 }
 
 fn edits_part_trsf(state: &State, id: &str) -> Trsf {
@@ -1908,8 +1926,10 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         state.error(format!("Loft#{id}: fewer than 2 resolved sections"));
         return;
     }
-    if let Some(matched) = loft_match::matched_loops(state, &drawn) {
+    let mut curves = shape_loop_curves(state, &drawn[0].0);
+    if let Some((matched, c)) = loft_match::matched_loops(state, &drawn) {
         sections = matched;
+        curves = Some(c);
     }
     if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
         let t = edits_part_trsf(state, id);
@@ -1956,7 +1976,10 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         );
         return;
     }
-    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params));
+    let faces = curves
+        .and_then(|c| SkinFaces::new(&sections[0], &c))
+        .map(|f| if ruled { f.ruled() } else { f });
+    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces, false);
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps
         let mesh = solid.mesh();
@@ -2224,6 +2247,9 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
     let nd = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized();
     let yd = nd.cross(xd);
     let origin = path[0];
+    let reach = local.iter().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    let step = 2.0 * PI / state.mesh_params.segs_for(reach) as f64;
+    let path = strips::finer(path, twist, step);
     let mut base: Vec<Pnt> = local.iter().map(|p| origin + xd * p.x + yd * p.y).collect();
 
     let helix = helix_local;
@@ -2307,10 +2333,18 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
         && path.len() > 3
         && (path[0] - path[path.len() - 1]).norm()
             < 1e-6 * (path[1] - path[0]).norm().max(1e-9) * 1e3;
+    let faces = shape_loop_curves(state, &profile_id)
+        .and_then(|c| SkinFaces::new(&sections[0], &c))
+        .map(|f| f.with_rows(strips::smooth_rows(&path)));
     let solid = if closed {
-        crate::features::skin(&sections[..sections.len() - 1], true)
+        let rings = &sections[..sections.len() - 1];
+        let mut solid = crate::features::skin(rings, true);
+        if let Some(f) = faces {
+            solid.add_patch(f.closed_skin(rings));
+        }
+        solid
     } else {
-        loft_sections(&sections)
+        loft_sections_smooth(&sections, None, faces, true)
     };
     let shape = match helix {
         Some(h) if twist == 0.0 => OpShape::Helical(crate::thread::HelicalSweep {
@@ -2861,7 +2895,16 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     // `top_frame` up to the (assembly-positioned) part frame, so operation
     // solids are world-placed. Applying the part frame again put assembly
     // parts at twice their offset (LegoRow, gear_pair, Playground, PrusaI3).
-    let solid = body.cleaned(1e-6);
+    let mut solid = body.cleaned(1e-6);
+    // a part of open surfaces is a sheet
+    let open_sheet = |o: &String| {
+        state.operations.get(o).is_some_and(|op| {
+            op.solid.is_sheet() || (matches!(op.shape, OpShape::Sheet(_)) && op.solid.open_edges() > 0)
+        })
+    };
+    if op_ids.iter().any(open_sheet) {
+        solid.mark_sheet();
+    }
     // replicad exports a DXF for a part whose body is the flat solid itself:
     // its one built operation is a `SheetMetalToSolid` of an `Unfold`.
     let built: Vec<&String> = op_ids
@@ -2905,7 +2948,9 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
     state.part_order.push(id.to_string());
 }
 
-/// Whether two solids are the same geometry (equal bounds and volume).
+/// Whether two solids are the same geometry: equal bounds and volume, and
+/// equal corners. Bounds and volume alone also match a slot at +60 degrees and
+/// its mirror image at -60.
 fn same_solid(a: &Solid, b: &Solid) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
@@ -2919,6 +2964,37 @@ fn same_solid(a: &Solid, b: &Solid) -> bool {
         (ba.min[k] - bb.min[k]).abs() < 1e-9 * span && (ba.max[k] - bb.max[k]).abs() < 1e-9 * span
     }) && (a.volume() - b.volume()).abs() < 1e-9 * a.volume().abs().max(1e-12)
         && a.mesh().tris.len() == b.mesh().tris.len()
+        && [Pnt::new(0.3713, 0.5291, 0.7629), Pnt::new(-0.6173, 0.7411, 0.2639)]
+            .iter()
+            .all(|d| {
+                // corner heights along a direction no design is symmetric about
+                let heights = |s: &Solid| {
+                    let m = s.mesh();
+                    let mut h: Vec<f64> = m.tris.iter().flatten().map(|i| m.verts[*i].dot(*d)).collect();
+                    h.sort_by(f64::total_cmp);
+                    h.dedup_by(|a, b| (*a - *b).abs() < 1e-8 * span);
+                    h
+                };
+                let (ha, hb) = (heights(a), heights(b));
+                ha.len() == hb.len() && ha.iter().zip(&hb).all(|(x, y)| (x - y).abs() < 1e-8 * span)
+            })
+}
+
+#[cfg(test)]
+mod same_solid_tests {
+    use super::*;
+
+    #[test]
+    fn a_mirrored_slot_is_another_slot() {
+        let turned = |deg: f64| {
+            let slot = make_box(Pnt::new(-12.0, -0.7, 0.0), 24.0, 1.4, 30.0);
+            let z = Ax1::new(Pnt::origin(), Pnt::new(0.0, 0.0, 1.0));
+            slot.transformed(&Trsf::rotation(z, deg.to_radians()))
+        };
+        assert!(same_solid(&turned(60.0), &turned(60.0)));
+        assert!(same_solid(&turned(60.0), &turned(240.0)));
+        assert!(!same_solid(&turned(60.0), &turned(-60.0)));
+    }
 }
 
 /// Combine a run of plain operations into `body`: each stretch of

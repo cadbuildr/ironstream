@@ -638,7 +638,9 @@ fn placed_mesh<'a>(
     }
 }
 
-/// `{ key, volume, reused, positions?, indices? }`: no arrays when `reused`.
+/// `{ key, volume, reused, positions?, indices?, open_edges? }`: no arrays when
+/// `reused`. `open_edges` above zero means the kernel got the shape wrong: the
+/// surface has gaps, though it renders without an error.
 fn mesh_js(placed: &PlacedMesh, reused: bool) -> Result<js_sys::Object, JsValue> {
     use js_sys::{Float32Array, Object, Uint32Array};
     let o = Object::new();
@@ -649,6 +651,8 @@ fn mesh_js(placed: &PlacedMesh, reused: bool) -> Result<js_sys::Object, JsValue>
         let (p, ix) = mesh_arrays(placed.solid.mesh());
         set(&o, "positions", &Float32Array::from(&p[..]).into())?;
         set(&o, "indices", &Uint32Array::from(&ix[..]).into())?;
+        let open = placed.solid.open_edges();
+        set(&o, "open_edges", &JsValue::from_f64(open as f64))?;
     }
     Ok(o)
 }
