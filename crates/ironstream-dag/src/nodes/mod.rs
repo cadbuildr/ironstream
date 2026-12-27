@@ -132,7 +132,7 @@ fn handle(state: &mut State, type_name: &str, id: &str, node: &DagNode) {
         }
         "Polygon" | "CustomClosedShape" | "Rectangle" | "Square" | "Hexagon" | "RegularPolygon"
         | "Triangle" | "Trapezoid" | "CustomOpenShape" => {
-            let curves = curves_extra::profile_curves(state, node);
+            let curves = gather_profile_curves(state, node);
             state.profiles.insert(
                 id.to_string(),
                 Profile {

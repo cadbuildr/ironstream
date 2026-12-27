@@ -15,9 +15,9 @@
 //! and stitch what is left into loops.
 
 use super::edits::{part_trsf, string};
-use super::geom_helpers::{curve_points, gather_profile_curves, resolve_shape_loop, spline_span_steps};
+use super::geom_helpers::{curve_points, interpolate_spline_adaptive, resolve_shape_loop};
 use crate::dag::{dep_id, dep_ids, DagNode};
-use crate::state::{Curve2, OpResult, OpShape, Profile, Span, State, P2};
+use crate::state::{Curve2, OpResult, OpShape, Profile, State, P2};
 use ironstream::prelude::*;
 use std::collections::HashMap;
 use std::f64::consts::PI;
@@ -83,138 +83,20 @@ pub fn op_bezier(state: &mut State, id: &str, node: &DagNode) {
         .insert(id.to_string(), Curve2::Poly { pts: samples, spans: Vec::new() });
 }
 
-/// `BSpline`: the C2 cubic through its points (replicad
-/// `interpolatedSplineToPen`): chord-length spans, natural ends, except that
-/// inside a shape the start follows the tangent of the edge before it — that
-/// is resolved when the shape is gathered ([`profile_curves`]).
+/// `BSpline`: the same curve as `Spline` through the same points.
 pub fn op_bspline(state: &mut State, id: &str, node: &DagNode) {
     let pts: Vec<P2> = dep_ids(&node.deps, "points")
         .iter()
         .filter_map(|p| state.points2d.get(p).copied())
         .collect();
-    let Some((samples, spans)) = pen_spline(&pts, None, &state.mesh_params) else {
+    let (pts, spans) = interpolate_spline_adaptive(&pts, &state.mesh_params);
+    if pts.len() < 2 {
         state.error(format!("BSpline#{id}: needs two distinct points"));
         return;
-    };
-    state.bspline_points.insert(id.to_string(), pts);
+    }
     state
         .curves
-        .insert(id.to_string(), Curve2::Poly { pts: samples, spans });
-}
-
-/// replicad `interpolatedSplineToPen`, sampled.
-fn pen_spline(points: &[P2], start_tangent: Option<V2>, mp: &MeshParams) -> Option<(Vec<P2>, Vec<Span>)> {
-    let mut p: Vec<V2> = Vec::new();
-    for q in points {
-        if p.last().is_none_or(|l: &V2| {
-            (q.x - l[0]).abs() > 1e-7 || (q.y - l[1]).abs() > 1e-7
-        }) {
-            p.push(v2(*q));
-        }
-    }
-    let n = p.len().checked_sub(1).filter(|&n| n >= 1)?;
-    let h: Vec<f64> = (0..n).map(|i| len(sub(p[i + 1], p[i]))).collect();
-    let d = |i: usize| mul(sub(p[i + 1], p[i]), 1.0 / h[i]);
-    let (mut a, mut b, mut c) = (vec![0.0; n + 1], vec![2.0; n + 1], vec![0.0; n + 1]);
-    let mut r = vec![[0.0; 2]; n + 1];
-    match start_tangent.filter(|t| len(*t) > 0.0) {
-        Some(t) => {
-            b[0] = 1.0;
-            r[0] = mul(t, 1.0 / len(t));
-        }
-        None => {
-            c[0] = 1.0;
-            r[0] = mul(d(0), 3.0);
-        }
-    }
-    for i in 1..n {
-        a[i] = h[i];
-        b[i] = 2.0 * (h[i - 1] + h[i]);
-        c[i] = h[i - 1];
-        let (u, w) = (d(i - 1), d(i));
-        r[i] = add(mul(u, 3.0 * h[i]), mul(w, 3.0 * h[i - 1]));
-    }
-    a[n] = 1.0;
-    r[n] = mul(d(n - 1), 3.0);
-    for i in 1..=n {
-        let k = a[i] / b[i - 1];
-        b[i] -= k * c[i - 1];
-        r[i] = sub(r[i], mul(r[i - 1], k));
-    }
-    let mut m = vec![[0.0; 2]; n + 1];
-    m[n] = mul(r[n], 1.0 / b[n]);
-    for i in (0..n).rev() {
-        m[i] = mul(sub(r[i], mul(m[i + 1], c[i])), 1.0 / b[i]);
-    }
-    let mut out = vec![p2(p[0])];
-    let mut spans = Vec::with_capacity(n);
-    for i in 0..n {
-        let s = h[i] / 3.0;
-        let (c0, c3) = (p[i], p[i + 1]);
-        let c1 = add(c0, mul(m[i], s));
-        let c2 = sub(c3, mul(m[i + 1], s));
-        // As many segments as the span turns through (see `spline_span_steps`).
-        let ctrl = [p2(c0), p2(c1), p2(c2), p2(c3)];
-        let steps = spline_span_steps(ctrl, mp);
-        spans.push(Span { ctrl, steps });
-        for k in 1..=steps {
-            let t = k as f64 / steps as f64;
-            let u = 1.0 - t;
-            let (w0, w1, w2, w3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
-            out.push(p2([
-                w0 * c0[0] + w1 * c1[0] + w2 * c2[0] + w3 * c3[0],
-                w0 * c0[1] + w1 * c1[1] + w2 * c2[1] + w3 * c3[1],
-            ]));
-        }
-    }
-    Some((out, spans))
-}
-
-/// End tangent of a sketch curve (second-order estimate on its samples).
-fn end_tangent(state: &State, c: &Curve2) -> Option<V2> {
-    let pts = curve_points(state, c);
-    let n = pts.len();
-    if n < 2 {
-        return None;
-    }
-    let (a, b) = (v2(pts[n - 2]), v2(pts[n - 1]));
-    if n == 2 || matches!(c, Curve2::Line { .. }) {
-        return Some(sub(b, a));
-    }
-    let z = v2(pts[n - 3]);
-    // 3 p_n - 4 p_{n-1} + p_{n-2}: exact for a quadratic through the samples
-    Some(add(sub(mul(b, 3.0), mul(a, 4.0)), z))
-}
-
-/// The curves of a closed/open shape, as `gather_profile_curves`, with each
-/// BSpline refitted the way replicad's pen draws it: its start tangent to the
-/// edge drawn before it.
-pub fn profile_curves(state: &State, node: &DagNode) -> Vec<Curve2> {
-    let mut ids: Vec<String> = Vec::new();
-    for key in ["primitives", "lines", "elements", "curves", "edges"] {
-        let got = dep_ids(&node.deps, key);
-        if !got.is_empty() {
-            ids = got;
-            break;
-        }
-    }
-    if !ids.iter().any(|i| state.bspline_points.contains_key(i)) {
-        return gather_profile_curves(state, node);
-    }
-    let mut out: Vec<Curve2> = Vec::new();
-    for i in &ids {
-        if let Some(raw) = state.bspline_points.get(i) {
-            let t = out.last().and_then(|c| end_tangent(state, c));
-            if let Some((pts, spans)) = pen_spline(raw, t, &state.mesh_params) {
-                out.push(Curve2::Poly { pts, spans });
-                continue;
-            }
-        }
-        if let Some(c) = state.curves.get(i) {
-            out.push(c.clone());
-        }
-    }
-    out
+        .insert(id.to_string(), Curve2::Poly { pts, spans });
 }
 
 // ===================================================================
