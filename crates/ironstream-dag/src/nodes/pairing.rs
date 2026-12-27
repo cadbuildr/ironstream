@@ -6,11 +6,17 @@ use ironstream::prelude::*;
 /// differ by less than this part of a mean edge.
 const SAME_EDGE: f64 = 0.01;
 
+/// Pairing edge with edge may put the points this much further apart than the
+/// nearest pairing does. Over 16,000 designs it was 1.05 where it was right
+/// (a helical pinion) and 1.85 or more where it was wrong (a plank whose
+/// nearly rectangular section came out turned half round).
+const AS_NEAR: f64 = 1.3;
+
 /// The index in `cur` that pairs with index 0 of `prev` (loops of equal length
 /// turning the same way, with their centres).
 ///
-/// The nearest one, among those that lay each edge on an edge as long. Nearest
-/// alone is wrong for an outline that turns along the loft (a helical tooth, a
+/// The nearest one, or one about as near that lays each edge on an edge as
+/// long. Nearest alone is wrong for an outline that turns along the loft (a helical tooth, a
 /// thread): after a turn of about one facet every point is nearest to its
 /// neighbour's old place, and a sharp edge comes out as a flight of stairs.
 pub fn first_match(prev: &[Pnt], prev_centre: Pnt, cur: &[Pnt], cur_centre: Pnt) -> usize {
@@ -37,11 +43,14 @@ pub fn first_match(prev: &[Pnt], prev_centre: Pnt, cur: &[Pnt], cur_centre: Pnt)
             .into_iter()
             .map(|sh| (cost(sh), sh))
             .min_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|x| x.1)
     };
-    nearest((0..n).filter(|&sh| alike(sh)).collect())
-        .or_else(|| nearest((0..n).collect()))
-        .unwrap_or(0)
+    let Some((least, sh)) = nearest((0..n).collect()) else {
+        return 0;
+    };
+    match nearest((0..n).filter(|&sh| alike(sh)).collect()) {
+        Some((c, same)) if c <= AS_NEAR * AS_NEAR * least => same,
+        _ => sh,
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +122,19 @@ mod tests {
         let mut b = shape(3.0, 1.0);
         b.rotate_left(1);
         assert_eq!(first_match(&shape(2.0, 0.0), at(0.0), &b, at(1.0)), 3);
+    }
+
+    /// Turned half round, this plank's edges match in length better than as it
+    /// lies.
+    #[test]
+    fn a_plank_is_not_turned_over() {
+        let plank = |low: f64, high: f64, z: f64| {
+            [(-low, -1.0), (low, -1.0), (high, 1.0), (-high, 1.0)]
+                .map(|(x, y)| Pnt::new(x, y, z))
+                .to_vec()
+        };
+        let (a, b) = (plank(10.0, 11.0, 0.0), plank(11.0, 10.0, 50.0));
+        assert_eq!(first_match(&a, at(0.0), &b, at(50.0)), 0);
     }
 
     /// No face of a helical gear runs over the corner at the root of a tooth.

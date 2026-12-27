@@ -107,6 +107,23 @@ fn curve_faces(loop_: &[Pnt], curves: &[LoopCurve]) -> Vec<u32> {
     out
 }
 
+/// Points added to a path so that a profile twisting by `twist` over all of it
+/// turns by no more than `step` from one point to the next. A coarser skin
+/// cuts across what the profile sweeps: a ball screw's groove lost its edges.
+pub fn finer(path: Vec<Pnt>, twist: f64, step: f64) -> Vec<Pnt> {
+    let gaps = path.len().saturating_sub(1);
+    if gaps == 0 {
+        return path;
+    }
+    let parts = (twist.abs() / gaps as f64 / step - 1e-9).ceil().max(1.0) as usize;
+    let mut out = Vec::with_capacity(gaps * parts + 1);
+    for w in path.windows(2) {
+        out.extend((0..parts).map(|k| w[0] + (w[1] - w[0]) * (k as f64 / parts as f64)));
+    }
+    out.extend(path.last());
+    out
+}
+
 /// The stretch of a swept path each of its segments is on: a new one after
 /// every corner.
 pub fn smooth_rows(path: &[Pnt]) -> Vec<u32> {
@@ -248,5 +265,15 @@ mod tests {
             p(10.5, 18.0),
         ];
         assert_eq!(smooth_rows(&path), vec![0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn a_twisting_path_gets_the_points_it_needs() {
+        let line = || -> Vec<Pnt> { (0..4).map(|i| Pnt::new(0.0, 0.0, i as f64)).collect() };
+        assert_eq!(finer(line(), 0.0, 0.1).len(), 4);
+        assert_eq!(finer(line(), 0.3, 0.1).len(), 4);
+        let fine = finer(line(), -0.9, 0.1);
+        assert_eq!(fine.len(), 10);
+        assert!((fine[1].z - 1.0 / 3.0).abs() < 1e-12 && fine[9].z == 3.0);
     }
 }

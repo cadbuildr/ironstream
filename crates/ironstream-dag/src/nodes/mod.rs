@@ -1927,11 +1927,9 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
         return;
     }
     let mut curves = shape_loop_curves(state, &drawn[0].0);
-    let mut paired = false;
     if let Some((matched, c)) = loft_match::matched_loops(state, &drawn) {
         sections = matched;
         curves = Some(c);
-        paired = true;
     }
     if let Some(path) = dep_id(&node.deps, "path").and_then(|p| state.spline3ds.get(&p).cloned()) {
         let t = edits_part_trsf(state, id);
@@ -1981,7 +1979,7 @@ fn op_loft(state: &mut State, id: &str, node: &DagNode) {
     let faces = curves
         .and_then(|c| SkinFaces::new(&sections[0], &c))
         .map(|f| if ruled { f.ruled() } else { f });
-    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces, paired);
+    let solid = loft_sections_smooth(&sections, (!ruled).then_some(&state.mesh_params), faces, false);
     if state.type_of.get(id).is_some_and(|t| t == "SurfaceLoft") {
         // the open lateral sheet: the closed loft without its two caps
         let mesh = solid.mesh();
@@ -2249,6 +2247,9 @@ fn op_sweep(state: &mut State, id: &str, node: &DagNode) {
     let nd = plane.apply_vector(Pnt::new(0.0, 0.0, 1.0)).normalized();
     let yd = nd.cross(xd);
     let origin = path[0];
+    let reach = local.iter().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    let step = 2.0 * PI / state.mesh_params.segs_for(reach) as f64;
+    let path = strips::finer(path, twist, step);
     let mut base: Vec<Pnt> = local.iter().map(|p| origin + xd * p.x + yd * p.y).collect();
 
     let helix = helix_local;
