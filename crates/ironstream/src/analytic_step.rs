@@ -566,7 +566,18 @@ fn fe_endpoints(fe: &FittedEdge) -> (usize, usize) {
 fn resolve_t_junctions(m: &TriMesh) -> TriMesh {
     const ON_EDGE: f64 = 1e-6;
     let verts = &m.verts;
-    let cell = 1.0_f64;
+    // Cells follow the part's size: an edge then crosses at most a few hundred,
+    // whatever the part's scale.
+    let bb = m.bbox();
+    let size = (0..3)
+        .map(|k| (bb.max[k] - bb.min[k]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let cell = if size > 0.0 && size.is_finite() {
+        size / 256.0
+    } else {
+        1.0
+    };
     let key = |p: Pnt| {
         (
             (p.x / cell).floor() as i64,
@@ -586,32 +597,35 @@ fn resolve_t_junctions(m: &TriMesh) -> TriMesh {
         if len2 < ON_EDGE * ON_EDGE {
             return Vec::new();
         }
-        let (mn, mx) = (
-            Pnt::new(pa.x.min(pb.x), pa.y.min(pb.y), pa.z.min(pb.z)),
-            Pnt::new(pa.x.max(pb.x), pa.y.max(pb.y), pa.z.max(pb.z)),
-        );
-        let (k0, k1) = (key(mn), key(mx));
-        let mut mids: Vec<(f64, usize)> = Vec::new();
-        for cx in k0.0 - 1..=k1.0 + 1 {
-            for cy in k0.1 - 1..=k1.1 + 1 {
-                for cz in k0.2 - 1..=k1.2 + 1 {
-                    let Some(cands) = grid.get(&(cx, cy, cz)) else {
-                        continue;
-                    };
-                    for &w in cands {
-                        if w == a || w == b {
-                            continue;
-                        }
-                        let pw = verts[w];
-                        let t = (pw - pa).dot(ab) / len2;
-                        if !(ON_EDGE..=1.0 - ON_EDGE).contains(&t) {
-                            continue;
-                        }
-                        if (pw - (pa + ab * t)).norm() <= ON_EDGE {
-                            mids.push((t, w));
-                        }
+        // Only the cells along the edge: the edge's bounding box holds billions
+        // of them when a long edge slants (cadbuildr/monorepo#2272). Samples at
+        // most one cell apart, each with its 26 neighbours, miss no vertex.
+        let steps = (len2.sqrt() / cell).ceil().max(1.0) as usize;
+        let mut cells: Vec<(i64, i64, i64)> = Vec::with_capacity(27 * (steps + 1));
+        for i in 0..=steps {
+            let k = key(pa + ab * (i as f64 / steps as f64));
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        cells.push((k.0 + dx, k.1 + dy, k.2 + dz));
                     }
                 }
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let mut mids: Vec<(f64, usize)> = Vec::new();
+        for &w in cells.iter().filter_map(|c| grid.get(c)).flatten() {
+            if w == a || w == b {
+                continue;
+            }
+            let pw = verts[w];
+            let t = (pw - pa).dot(ab) / len2;
+            if !(ON_EDGE..=1.0 - ON_EDGE).contains(&t) {
+                continue;
+            }
+            if (pw - (pa + ab * t)).norm() <= ON_EDGE {
+                mids.push((t, w));
             }
         }
         mids.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
@@ -1188,6 +1202,38 @@ mod tests {
         // The cylindrical wall must be ONE face, not hundreds of slivers:
         let n_cyl = step.matches("CYLINDRICAL_SURFACE").count();
         assert_eq!(n_cyl, 1, "single cylindrical face");
+    }
+
+    /// A long slanted beam: the T-junction search used to visit every 1 mm cell
+    /// of each edge's bounding box, billions here (cadbuildr/monorepo#2272).
+    #[test]
+    fn long_slanted_beam_exports_quickly() {
+        use crate::mesh::TriMesh;
+        let mut m = make_box(Pnt::origin(), 9000.0, 180.0, 400.0).mesh().clone();
+        // slant it about y, then about z: no edge follows an axis
+        let ((s1, c1), (s2, c2)) = (0.15_f64.sin_cos(), 0.4_f64.sin_cos());
+        for p in &mut m.verts {
+            let q = Pnt::new(p.x * c1 - p.z * s1, p.y, p.x * s1 + p.z * c1);
+            *p = Pnt::new(q.x * c2 - q.y * s2, q.x * s2 + q.y * c2, q.z);
+        }
+        let t = std::time::Instant::now();
+        let step = write_step_analytic(&Solid::from_mesh(m), "beam");
+        assert!(t.elapsed().as_secs() < 5, "took {:?}", t.elapsed());
+        assert_eq!(step.matches("ADVANCED_FACE").count(), 6);
+
+        // a vertex in the middle of a long slanted edge is still found
+        let (a, b) = (Pnt::origin(), Pnt::new(9000.0, 3000.0, 1300.0));
+        let split = TriMesh {
+            verts: vec![
+                a,
+                b,
+                Pnt::new(0.0, 500.0, 0.0),
+                a + (b - a) * 0.37,
+                Pnt::new(0.0, 0.0, -500.0),
+            ],
+            tris: vec![[0, 1, 2], [3, 0, 4], [1, 3, 4]],
+        };
+        assert_eq!(resolve_t_junctions(&split).tris.len(), 2 + 4);
     }
 
     #[test]
