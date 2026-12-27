@@ -18,7 +18,9 @@ pub fn first_match(prev: &[Pnt], prev_centre: Pnt, cur: &[Pnt], cur_centre: Pnt)
     let shares = |s: &[Pnt]| -> Vec<f64> {
         let len: Vec<f64> = (0..n).map(|j| s[j].distance(s[(j + 1) % n])).collect();
         let mean = len.iter().sum::<f64>() / n as f64;
-        len.iter().map(|l| l / mean.max(f64::MIN_POSITIVE)).collect()
+        len.iter()
+            .map(|l| l / mean.max(f64::MIN_POSITIVE))
+            .collect()
     };
     let (a, b) = (shares(prev), shares(cur));
     let alike = |sh: usize| (0..n).all(|j| (a[j] - b[(j + sh) % n]).abs() < SAME_EDGE);
@@ -91,7 +93,9 @@ mod tests {
 
     #[test]
     fn a_helical_gear_has_straight_teeth() {
-        let sections: Vec<Vec<Pnt>> = (0..12).map(|i| gear(20, 7.0 * i as f64, 4.0 * i as f64)).collect();
+        let sections: Vec<Vec<Pnt>> = (0..12)
+            .map(|i| gear(20, 7.0 * i as f64, 4.0 * i as f64))
+            .collect();
         let m = super::super::loft_sections(&sections).mesh().clone();
         let area: f64 = m
             .tris
@@ -100,8 +104,14 @@ mod tests {
             .map(|[a, b, c]| 0.5 * (b - a).cross(c - a).norm())
             .sum();
         // each strip is a little wider than its edge is long, being oblique
-        let round: f64 = (0..80).map(|j| sections[0][j].distance(sections[0][(j + 1) % 80])).sum();
+        let round: f64 = (0..80)
+            .map(|j| sections[0][j].distance(sections[0][(j + 1) % 80]))
+            .sum();
         let ends = 2.0 * std::f64::consts::PI * 81.0;
-        assert!(area < 1.12 * (44.0 * round + ends), "{area} for {}", 44.0 * round + ends);
+        assert!(
+            area < 1.12 * (44.0 * round + ends),
+            "{area} for {}",
+            44.0 * round + ends
+        );
     }
 }
