@@ -1,0 +1,437 @@
+{
+ "version": "2.0",
+ "rootNodeId": "5cd7",
+ "DAG": {
+  "446a": {
+   "type": 11,
+   "params": {
+    "value": "component_root_origin"
+   },
+   "deps": {}
+  },
+  "34f2": {
+   "type": 10,
+   "params": {
+    "value": false
+   },
+   "deps": {}
+  },
+  "ccf3": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "name": "446a",
+    "display": "34f2"
+   }
+  },
+  "ef00": {
+   "type": 11,
+   "params": {
+    "value": "part_root"
+   },
+   "deps": {}
+  },
+  "95fe": {
+   "type": 8,
+   "params": {
+    "value": -30.0
+   },
+   "deps": {}
+  },
+  "2e54": {
+   "type": 8,
+   "params": {
+    "value": -10.0
+   },
+   "deps": {}
+  },
+  "76bd": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "2e54"
+   }
+  },
+  "1f4f": {
+   "type": 8,
+   "params": {
+    "value": 30.0
+   },
+   "deps": {}
+  },
+  "0a24": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "2e54"
+   }
+  },
+  "9e82": {
+   "type": 8,
+   "params": {
+    "value": 10.0
+   },
+   "deps": {}
+  },
+  "7994": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1f4f",
+    "y": "9e82"
+   }
+  },
+  "de07": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "95fe",
+    "y": "9e82"
+   }
+  },
+  "0741": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "76bd",
+    "p2": "0a24"
+   }
+  },
+  "2ac3": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "0a24",
+    "p2": "7994"
+   }
+  },
+  "fc15": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "7994",
+    "p2": "de07"
+   }
+  },
+  "0822": {
+   "type": 7,
+   "params": {},
+   "deps": {
+    "p1": "de07",
+    "p2": "76bd"
+   }
+  },
+  "d384": {
+   "type": 16,
+   "params": {},
+   "deps": {
+    "p1": "76bd",
+    "p2": "0a24",
+    "p3": "7994",
+    "p4": "de07",
+    "lines": [
+     "0741",
+     "2ac3",
+     "fc15",
+     "0822"
+    ]
+   }
+  },
+  "1839": {
+   "type": 8,
+   "params": {
+    "value": 0.0
+   },
+   "deps": {}
+  },
+  "ba38": {
+   "type": 8,
+   "params": {
+    "value": 5.0
+   },
+   "deps": {}
+  },
+  "14b0": {
+   "type": 11,
+   "params": {
+    "value": "xy_frame"
+   },
+   "deps": {}
+  },
+  "c32c": {
+   "type": 6,
+   "params": {
+    "position": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "deps": {
+    "top_frame": "ccf3",
+    "name": "14b0",
+    "display": "34f2"
+   }
+  },
+  "3a06": {
+   "type": 11,
+   "params": {
+    "value": "xy"
+   },
+   "deps": {}
+  },
+  "c895": {
+   "type": 5,
+   "params": {},
+   "deps": {
+    "frame": "c32c",
+    "name": "3a06",
+    "display": "34f2"
+   }
+  },
+  "a487": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "1839",
+    "y": "1839"
+   }
+  },
+  "70b4": {
+   "type": 8,
+   "params": {
+    "value": 20.0
+   },
+   "deps": {}
+  },
+  "df2a": {
+   "type": 4,
+   "params": {},
+   "deps": {
+    "x": "70b4",
+    "y": "1839"
+   }
+  },
+  "bc0f": {
+   "type": 8,
+   "params": {
+    "value": 6.0
+   },
+   "deps": {}
+  },
+  "cea4": {
+   "type": 15,
+   "params": {},
+   "deps": {
+    "center": "df2a",
+    "radius": "bc0f"
+   }
+  },
+  "f88e": {
+   "type": 3,
+   "params": {},
+   "deps": {
+    "plane": "c895",
+    "elements": [
+     "a487",
+     "d384",
+     "de07",
+     "7994",
+     "0a24",
+     "76bd",
+     "d384",
+     "0741",
+     "2ac3",
+     "fc15",
+     "0822",
+     "df2a",
+     "cea4",
+     "d384"
+    ],
+    "origin": "a487"
+   }
+  },
+  "eaa5": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "d384"
+    ],
+    "start": "1839",
+    "end": "ba38",
+    "cut": "34f2",
+    "sketch": "f88e",
+    "taper": "1839"
+   }
+  },
+  "069f": {
+   "type": 8,
+   "params": {
+    "value": 15.0
+   },
+   "deps": {}
+  },
+  "3673": {
+   "type": 2,
+   "params": {
+    "end_condition": "BLIND"
+   },
+   "deps": {
+    "shape": [
+     "cea4"
+    ],
+    "start": "069f",
+    "end": "1839",
+    "cut": "34f2",
+    "sketch": "f88e",
+    "taper": "1839"
+   }
+  },
+  "bd64": {
+   "type": 11,
+   "params": {
+    "value": "YZ"
+   },
+   "deps": {}
+  },
+  "bcc9": {
+   "type": 41,
+   "params": {},
+   "deps": {
+    "shape": "3673",
+    "plane_name": "bd64"
+   }
+  },
+  "5cd7": {
+   "type": 13,
+   "params": {
+    "anchors": []
+   },
+   "deps": {
+    "frame": "ccf3",
+    "name": "ef00",
+    "operations": [
+     "eaa5",
+     "3673",
+     "bcc9"
+    ],
+    "planes": [
+     "c895"
+    ]
+   }
+  }
+ },
+ "serializableNodes": {
+  "Part": 0,
+  "Assembly": 1,
+  "Extrusion": 2,
+  "Sketch": 3,
+  "Point": 4,
+  "Plane": 5,
+  "Frame": 6,
+  "Line": 7,
+  "FloatParameter": 8,
+  "IntParameter": 9,
+  "BoolParameter": 10,
+  "StringParameter": 11,
+  "SketchOrigin": 12,
+  "PartRoot": 13,
+  "AssemblyRoot": 14,
+  "Circle": 15,
+  "Rectangle": 16,
+  "Square": 17,
+  "Polygon": 18,
+  "Hole": 19,
+  "Material": 20,
+  "Ellipse": 21,
+  "Lathe": 22,
+  "Axis": 23,
+  "Hexagon": 24,
+  "Fillet": 25,
+  "Chamfer": 26,
+  "Loft": 27,
+  "Shell": 28,
+  "CustomClosedShape": 29,
+  "Arc": 30,
+  "EllipseArc": 31,
+  "Spline": 32,
+  "SVGShape": 33,
+  "Helix3D": 34,
+  "Sweep": 35,
+  "Point3D": 36,
+  "FixedTranslationConstraint": 37,
+  "InterfaceGridSpec": 38,
+  "AssemblyInterface": 39,
+  "Sphere": 40,
+  "Mirror": 41,
+  "BoundingBox": 42,
+  "Scale": 43,
+  "Offset2D": 44,
+  "Bezier": 45,
+  "BSpline": 46,
+  "Wedge": 47,
+  "Section": 48,
+  "Split": 49,
+  "Project": 50,
+  "Text": 51,
+  "Draft": 52,
+  "FullRound": 53,
+  "Anchor": 54,
+  "JointLimits": 55,
+  "RigidJoint": 56,
+  "RevoluteJoint": 57,
+  "SliderJoint": 58,
+  "CylindricalJoint": 59,
+  "PlanarJoint": 60,
+  "BallJoint": 61,
+  "PinSlotJoint": 62,
+  "ScrewJoint": 63,
+  "PartModifier": 64,
+  "Connection": 65,
+  "GearRelation": 66,
+  "RackPinionRelation": 67,
+  "ScrewRelation": 68,
+  "LinearRelation": 69,
+  "Coincident": 70,
+  "PointOnLine": 71,
+  "Horizontal": 72,
+  "Vertical": 73,
+  "Parallel": 74,
+  "Perpendicular": 75,
+  "Equal": 76,
+  "Tangent": 77,
+  "Concentric": 78,
+  "Fix": 79,
+  "Distance": 80,
+  "HorizontalDistance": 81,
+  "VerticalDistance": 82,
+  "Angle": 83,
+  "Radius": 84,
+  "Diameter": 85,
+  "LibraryRef": 86,
+  "Interface": 87
+ }
+}

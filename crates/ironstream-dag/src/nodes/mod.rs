@@ -1305,8 +1305,8 @@ fn op_mirror(state: &mut State, id: &str, node: &DagNode) {
         m,
         t: [k * n.x, k * n.y, k * n.z],
     };
-    let mut mesh = op.solid.mesh().transformed(&refl);
-    mesh.flip();
+    // `transformed` turns the triangles round for a reflection
+    let mesh = op.solid.mesh().transformed(&refl);
     state.operations.insert(
         id.to_string(),
         OpResult {

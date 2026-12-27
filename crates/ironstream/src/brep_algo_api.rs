@@ -212,10 +212,12 @@ pub fn cut(a: &Solid, b: &Solid) -> Solid {
     if a.is_empty() || b.is_empty() {
         return a.clone();
     }
-    // Exact drill fast path: when the target carries a B-rep and the tool is
-    // (a fused set of) plain cylinders that pass fully through, punch exact
-    // bores instead of running the mesh BSP — analytic barrels, exact volume.
-    if std::env::var("IRONSTREAM_NO_EXACT_DRILL").is_err() {
+    // Exact drill path, off unless IRONSTREAM_EXACT_DRILL is set: when the
+    // target carries a B-rep and the tool is (a fused set of) plain cylinders
+    // that pass fully through, punch exact bores instead of running the mesh
+    // BSP. It returns before `checked`, skips a groove that leaves through a
+    // side, and leaves faces of no thickness where a bore runs along a notch.
+    if std::env::var("IRONSTREAM_EXACT_DRILL").is_ok() {
         if let Some(out) = try_exact_drill(a, b) {
             return out;
         }
@@ -320,8 +322,7 @@ pub fn fuse_all(solids: &[Solid]) -> Solid {
 
 /// `a \ (t₁ ∪ … ∪ tₙ)` in one pass: what `cut(a, &fuse_all(tools))` computes,
 /// without fusing the tools first. Tools that miss `a` are dropped, the rest
-/// go through one [`bsp::subtract_many`] and one `post_boolean`. Scattered
-/// plain through-cylinders still take the exact drill path.
+/// go through one [`bsp::subtract_many`] and one `post_boolean`.
 pub fn cut_all(a: &Solid, tools: &[Solid]) -> Solid {
     let items: Vec<&Solid> = tools.iter().filter(|s| !s.is_empty()).collect();
     if a.is_empty() || items.is_empty() {
@@ -330,7 +331,7 @@ pub fn cut_all(a: &Solid, tools: &[Solid]) -> Solid {
     if let [t] = items.as_slice() {
         return cut(a, t);
     }
-    if std::env::var("IRONSTREAM_NO_EXACT_DRILL").is_err()
+    if std::env::var("IRONSTREAM_EXACT_DRILL").is_ok()
         && a.brep().is_some()
         && items.iter().all(|t| t.brep().is_some())
         && pairwise_disjoint(&items.iter().map(|s| s.bbox()).collect::<Vec<_>>())
@@ -449,7 +450,7 @@ mod exact_drill_tests {
     }
 
     #[test]
-    fn cut_takes_exact_drill_path() {
+    fn exact_drill_bores_a_plate() {
         // plate minus a fused pair of circular cut prisms = two exact bores
         let plate = make_box(Pnt::new(0.0, 0.0, 0.0), 30.0, 30.0, 4.0);
         let t1 = make_prism(
@@ -462,8 +463,8 @@ mod exact_drill_tests {
         );
         let tools = fuse_all(&[t1, t2]);
         assert!(tools.brep().is_some(), "disjoint fuse concatenates breps");
-        let out = cut(&plate, &tools);
-        assert!(out.brep().is_some(), "cut kept the exact path");
+        let out = try_exact_drill(&plate, &tools).expect("the exact path takes it");
+        assert!(out.brep().is_some(), "and keeps the brep");
         let exact = 30.0 * 30.0 * 4.0 - 2.0 * PI * 2.5 * 2.5 * 4.0;
         assert!(
             (out.volume() - exact).abs() < 1e-9,
