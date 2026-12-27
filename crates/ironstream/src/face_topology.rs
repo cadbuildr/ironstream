@@ -33,6 +33,11 @@ use crate::gp::Pnt;
 use crate::topods::Solid;
 use std::collections::{BTreeMap, HashMap};
 
+/// A speck is smaller than a square of this side, and narrower than this, both
+/// relative to the solid's diagonal.
+const SPECK_SIZE: f64 = 2e-3;
+const SPECK_WIDTH: f64 = 2e-4;
+
 /// Neighbours closer to parallel than this (degrees) are one flat patch.
 const COPLANAR_DEG: f64 = 0.25;
 /// Two flat patches are facets of one curved surface when the wider is at
@@ -139,7 +144,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     // -- triangle normals (None: degenerate) ---------------------------------
     // A triangle flatter than the weld distance has none: a cap over points in
     // line is full of them, and rounding alone decides where they face.
-    let normals: Vec<Option<Pnt>> = (0..nt)
+    let mut normals: Vec<Option<Pnt>> = (0..nt)
         .map(|t| {
             let [a, b, c] = m.tris[t];
             let n = (m.verts[b] - m.verts[a]).cross(m.verts[c] - m.verts[a]);
@@ -296,174 +301,209 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         out
     };
     let adjacent = pairs(&groups);
-    // Degenerate slivers join a neighbour's face: `adopted` is a triangle of it.
-    let mut adopted: Vec<Option<u32>> = vec![None; nt];
-    loop {
-        let mut changed = false;
-        for &(i, j) in &groups {
-            for x in i..j {
-                let s = segs[x].2 as usize;
-                if normals[s].is_some() || adopted[s].is_some() {
-                    continue;
-                }
-                for y in i..j {
-                    let t = segs[y].2 as usize;
-                    if t != s && (normals[t].is_some() || adopted[t].is_some()) {
-                        adopted[s] = Some(adopted[t].unwrap_or(t as u32));
-                        changed = true;
-                        break;
+    // Twice when the first pass leaves specks: they are then slivers too.
+    let mut swept = false;
+    let (tri_face, face_count) = loop {
+        // Degenerate slivers join a neighbour's face: `adopted` is a triangle of it.
+        let mut adopted: Vec<Option<u32>> = vec![None; nt];
+        loop {
+            let mut changed = false;
+            for &(i, j) in &groups {
+                for x in i..j {
+                    let s = segs[x].2 as usize;
+                    if normals[s].is_some() || adopted[s].is_some() {
+                        continue;
+                    }
+                    for y in i..j {
+                        let t = segs[y].2 as usize;
+                        if t != s && (normals[t].is_some() || adopted[t].is_some()) {
+                            adopted[s] = Some(adopted[t].unwrap_or(t as u32));
+                            changed = true;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let across = across_slivers(&normals, &adjacent, tri_v);
-    let cos_flat = COPLANAR_DEG.to_radians().cos();
-    let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
-    // A connected run of triangles claimed by one hint that is flat is not
-    // that curved surface: a hint can be loose (a revolve stamps a torus
-    // through any three profile corners), and a ring of tiny ears on a flat
-    // annulus fits it. Such runs go back to the planar classification.
-    {
-        let mut hd = Dsu((0..nt as u32).collect());
-        for (s, t) in adjacent.iter().map(|&(s, t, _)| (s, t)).chain(across.iter().copied()) {
-            if hint_of[s] >= 0 && hint_of[s] == hint_of[t] {
-                hd.union(s as u32, t as u32);
+            if !changed {
+                break;
             }
         }
-        let mut first: HashMap<u32, (Pnt, bool)> = HashMap::new();
+        // One collapsed to a point has no sides: it goes with whatever is there.
+        if (0..nt).any(|t| normals[t].is_none() && adopted[t].is_none()) {
+            let mut at: HashMap<u32, u32> = HashMap::new();
+            for t in 0..nt {
+                if let Some(f) = adopted[t].or(normals[t].map(|_| t as u32)) {
+                    for v in tri_v(t) {
+                        at.entry(v).or_insert(f);
+                    }
+                }
+            }
+            for t in 0..nt {
+                if normals[t].is_none() && adopted[t].is_none() {
+                    adopted[t] = tri_v(t).iter().find_map(|v| at.get(v).copied());
+                }
+            }
+        }
+        let across = across_slivers(&normals, &adjacent, tri_v);
+        let cos_flat = COPLANAR_DEG.to_radians().cos();
+        let cos_flat_patch = FLAT_PATCH_DEG.to_radians().cos();
+        // A connected run of triangles claimed by one hint that is flat is not
+        // that curved surface: a hint can be loose (a revolve stamps a torus
+        // through any three profile corners), and a ring of tiny ears on a flat
+        // annulus fits it. Such runs go back to the planar classification.
+        {
+            let mut hd = Dsu((0..nt as u32).collect());
+            for (s, t) in adjacent
+                .iter()
+                .map(|&(s, t, _)| (s, t))
+                .chain(across.iter().copied())
+            {
+                if hint_of[s] >= 0 && hint_of[s] == hint_of[t] {
+                    hd.union(s as u32, t as u32);
+                }
+            }
+            let mut first: HashMap<u32, (Pnt, bool)> = HashMap::new();
+            for t in 0..nt {
+                if hint_of[t] < 0 {
+                    continue;
+                }
+                let n = normals[t].unwrap_or(Pnt::new(0.0, 0.0, 0.0));
+                let e = first.entry(hd.find(t as u32)).or_insert((n, true));
+                let cos_run = if hint_of[t] >= first_patch {
+                    cos_flat_patch
+                } else {
+                    cos_flat
+                };
+                if e.1 && e.0.dot(n).abs() < cos_run {
+                    e.1 = false;
+                }
+            }
+            for t in 0..nt {
+                if hint_of[t] >= 0 && first[&hd.find(t as u32)].1 {
+                    hint_of[t] = -1;
+                }
+            }
+        }
+        let cos_smooth = params.smooth_angle_deg.to_radians().cos();
+        let mut dsu = Dsu((0..nt as u32).collect());
+        // (1) one surface: the same hint, or coplanar unhinted neighbours. A
+        // neighbour folded back onto the same plane (a zero-thickness fin the
+        // BSP left behind) is part of that face too, not a face of its own.
+        for &(s, t, _) in &adjacent {
+            let (Some(ns), Some(nt_)) = (normals[s], normals[t]) else {
+                continue;
+            };
+            let same = match (hint_of[s], hint_of[t]) {
+                (-1, -1) => ns.dot(nt_).abs() >= cos_flat,
+                (a, b) => a == b,
+            };
+            if same {
+                dsu.union(s as u32, t as u32);
+            }
+        }
+        // (2) facets of one unhinted curved surface: neighbours meeting at a
+        // shallow angle whose flat patches are about as wide as each other
+        // across the seam (the strips of a tessellated arc). A flat face meeting
+        // a tangent round is much wider than the round's facets, so it stays its
+        // own face, as in OCCT.
+        let mut patch_verts: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut patch_tris: HashMap<u32, u32> = HashMap::new();
         for t in 0..nt {
-            if hint_of[t] < 0 {
+            if hint_of[t] < 0 && normals[t].is_some() {
+                let r = dsu.find(t as u32);
+                patch_verts.entry(r).or_default().extend(tri_v(t));
+                *patch_tris.entry(r).or_default() += 1;
+            }
+        }
+        for v in patch_verts.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+        let width = |patch: u32, n: Pnt, seam: Pnt| -> f64 {
+            let across = n.cross(seam);
+            let len = across.norm();
+            if !(len > 0.0) {
+                return 0.0;
+            }
+            let across = across * (1.0 / len);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for &v in &patch_verts[&patch] {
+                let d = cpos[v as usize].dot(across);
+                lo = lo.min(d);
+                hi = hi.max(d);
+            }
+            hi - lo
+        };
+        let mut decided: HashMap<(u32, u32), bool> = HashMap::new();
+        let mut merges: Vec<(u32, u32)> = Vec::new();
+        for &(s, t, x) in &adjacent {
+            if hint_of[s] >= 0 || hint_of[t] >= 0 {
                 continue;
             }
-            let n = normals[t].unwrap_or(Pnt::new(0.0, 0.0, 0.0));
-            let e = first.entry(hd.find(t as u32)).or_insert((n, true));
-            let cos_run = if hint_of[t] >= first_patch {
-                cos_flat_patch
-            } else {
-                cos_flat
+            let (Some(ns), Some(nt_)) = (normals[s], normals[t]) else {
+                continue;
             };
-            if e.1 && e.0.dot(n).abs() < cos_run {
-                e.1 = false;
+            let c = ns.dot(nt_);
+            if c >= cos_flat || c < cos_smooth {
+                continue;
+            }
+            let (ps, pt) = (dsu.find(s as u32), dsu.find(t as u32));
+            if ps == pt {
+                continue;
+            }
+            let key = (ps.min(pt), ps.max(pt));
+            let ok = *decided.entry(key).or_insert_with(|| {
+                let seam = cpos[segs[x].1 as usize] - cpos[segs[x].0 as usize];
+                let (ws, wt) = (width(ps, ns, seam), width(pt, nt_, seam));
+                let (lo, hi) = (ws.min(wt), ws.max(wt));
+                // A lone triangle (not coplanar with any neighbour) is a facet of
+                // a freeform surface (a loft or sweep strip), never a flat face.
+                let lone = patch_tris[&ps] == 1 || patch_tris[&pt] == 1;
+                lone || (lo > 0.0 && hi <= MAX_FACET_WIDTH_RATIO * lo)
+            });
+            if ok {
+                merges.push((ps, pt));
             }
         }
+        for (a, b) in merges {
+            dsu.union(a, b);
+        }
+        // The two sides of a sliver are one face when they are on one surface.
+        for &(a, b) in &across {
+            let (Some(na), Some(nb)) = (normals[a], normals[b]) else {
+                continue;
+            };
+            let same = match (hint_of[a], hint_of[b]) {
+                (-1, -1) => {
+                    let apart = m.verts[m.tris[b][0]] - m.verts[m.tris[a][0]];
+                    na.dot(nb) >= cos_flat && apart.dot(na).abs() <= 10.0 * weld
+                }
+                (x, y) => x == y,
+            };
+            if same {
+                dsu.union(a as u32, b as u32);
+            }
+        }
+        let mut root_id: HashMap<u32, u32> = HashMap::new();
+        let mut tri_face = Vec::with_capacity(nt);
         for t in 0..nt {
-            if hint_of[t] >= 0 && first[&hd.find(t as u32)].1 {
-                hint_of[t] = -1;
+            let r = dsu.find(adopted[t].unwrap_or(t as u32));
+            let next = root_id.len() as u32;
+            tri_face.push(*root_id.entry(r).or_insert(next));
+        }
+        let face_count = root_id.len() as u32;
+        if !swept {
+            swept = true;
+            let specks = specks(m, &tri_face, face_count, &hint_of, &adjacent, diag);
+            if !specks.is_empty() {
+                for t in specks {
+                    normals[t] = None;
+                }
+                continue;
             }
         }
-    }
-    let cos_smooth = params.smooth_angle_deg.to_radians().cos();
-    let mut dsu = Dsu((0..nt as u32).collect());
-    // (1) one surface: the same hint, or coplanar unhinted neighbours. A
-    // neighbour folded back onto the same plane (a zero-thickness fin the
-    // BSP left behind) is part of that face too, not a face of its own.
-    for &(s, t, _) in &adjacent {
-        let (Some(ns), Some(nt_)) = (normals[s], normals[t]) else {
-            continue;
-        };
-        let same = match (hint_of[s], hint_of[t]) {
-            (-1, -1) => ns.dot(nt_).abs() >= cos_flat,
-            (a, b) => a == b,
-        };
-        if same {
-            dsu.union(s as u32, t as u32);
-        }
-    }
-    // (2) facets of one unhinted curved surface: neighbours meeting at a
-    // shallow angle whose flat patches are about as wide as each other
-    // across the seam (the strips of a tessellated arc). A flat face meeting
-    // a tangent round is much wider than the round's facets, so it stays its
-    // own face, as in OCCT.
-    let mut patch_verts: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut patch_tris: HashMap<u32, u32> = HashMap::new();
-    for t in 0..nt {
-        if hint_of[t] < 0 && normals[t].is_some() {
-            let r = dsu.find(t as u32);
-            patch_verts.entry(r).or_default().extend(tri_v(t));
-            *patch_tris.entry(r).or_default() += 1;
-        }
-    }
-    for v in patch_verts.values_mut() {
-        v.sort_unstable();
-        v.dedup();
-    }
-    let width = |patch: u32, n: Pnt, seam: Pnt| -> f64 {
-        let across = n.cross(seam);
-        let len = across.norm();
-        if !(len > 0.0) {
-            return 0.0;
-        }
-        let across = across * (1.0 / len);
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &v in &patch_verts[&patch] {
-            let d = cpos[v as usize].dot(across);
-            lo = lo.min(d);
-            hi = hi.max(d);
-        }
-        hi - lo
+        break (tri_face, face_count);
     };
-    let mut decided: HashMap<(u32, u32), bool> = HashMap::new();
-    let mut merges: Vec<(u32, u32)> = Vec::new();
-    for &(s, t, x) in &adjacent {
-        if hint_of[s] >= 0 || hint_of[t] >= 0 {
-            continue;
-        }
-        let (Some(ns), Some(nt_)) = (normals[s], normals[t]) else {
-            continue;
-        };
-        let c = ns.dot(nt_);
-        if c >= cos_flat || c < cos_smooth {
-            continue;
-        }
-        let (ps, pt) = (dsu.find(s as u32), dsu.find(t as u32));
-        if ps == pt {
-            continue;
-        }
-        let key = (ps.min(pt), ps.max(pt));
-        let ok = *decided.entry(key).or_insert_with(|| {
-            let seam = cpos[segs[x].1 as usize] - cpos[segs[x].0 as usize];
-            let (ws, wt) = (width(ps, ns, seam), width(pt, nt_, seam));
-            let (lo, hi) = (ws.min(wt), ws.max(wt));
-            // A lone triangle (not coplanar with any neighbour) is a facet of
-            // a freeform surface (a loft or sweep strip), never a flat face.
-            let lone = patch_tris[&ps] == 1 || patch_tris[&pt] == 1;
-            lone || (lo > 0.0 && hi <= MAX_FACET_WIDTH_RATIO * lo)
-        });
-        if ok {
-            merges.push((ps, pt));
-        }
-    }
-    for (a, b) in merges {
-        dsu.union(a, b);
-    }
-    // The two sides of a sliver are one face when they are on one surface.
-    for &(a, b) in &across {
-        let (Some(na), Some(nb)) = (normals[a], normals[b]) else {
-            continue;
-        };
-        let same = match (hint_of[a], hint_of[b]) {
-            (-1, -1) => {
-                let apart = m.verts[m.tris[b][0]] - m.verts[m.tris[a][0]];
-                na.dot(nb) >= cos_flat && apart.dot(na).abs() <= 10.0 * weld
-            }
-            (x, y) => x == y,
-        };
-        if same {
-            dsu.union(a as u32, b as u32);
-        }
-    }
-    let mut root_id: HashMap<u32, u32> = HashMap::new();
-    let mut tri_face = Vec::with_capacity(nt);
-    for t in 0..nt {
-        let r = dsu.find(adopted[t].unwrap_or(t as u32));
-        let next = root_id.len() as u32;
-        tri_face.push(*root_id.entry(r).or_insert(next));
-    }
-    let face_count = root_id.len() as u32;
 
     // -- edges: boundary segments between two faces, chained ------------------
     let mut by_pair: BTreeMap<(u32, u32), Vec<(u32, u32)>> = BTreeMap::new();
@@ -500,6 +540,60 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     }
 }
 
+/// The triangles of faces too small to be any: crumbs a boolean leaves where
+/// two curved surfaces cross, too short for their direction to tell which of
+/// the two they are on. Only next to a curved surface; between flat faces a
+/// tiny face is a small feature.
+fn specks(
+    m: &crate::mesh::TriMesh,
+    tri_face: &[u32],
+    face_count: u32,
+    hint_of: &[i32],
+    adjacent: &[(usize, usize, usize)],
+    diag: f64,
+) -> Vec<usize> {
+    let n = face_count as usize;
+    let mut area = vec![0.0; n];
+    let mut known = vec![false; n];
+    let mut by_curve = vec![false; n];
+    let mut lo = vec![[f64::INFINITY; 3]; n];
+    let mut hi = vec![[f64::NEG_INFINITY; 3]; n];
+    for (t, &f) in tri_face.iter().enumerate() {
+        let f = f as usize;
+        let [a, b, c] = m.tris[t].map(|v| m.verts[v]);
+        area[f] += (b - a).cross(c - a).norm() * 0.5;
+        known[f] |= hint_of[t] >= 0;
+        for p in [a, b, c] {
+            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                lo[f][k] = lo[f][k].min(x);
+                hi[f][k] = hi[f][k].max(x);
+            }
+        }
+    }
+    for &(s, t, _) in adjacent {
+        by_curve[tri_face[s] as usize] |= hint_of[t] >= 0;
+        by_curve[tri_face[t] as usize] |= hint_of[s] >= 0;
+    }
+    let speck: Vec<bool> = (0..n)
+        .map(|f| {
+            let long = (0..3)
+                .map(|k| (hi[f][k] - lo[f][k]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            !known[f]
+                && by_curve[f]
+                && area[f] < (SPECK_SIZE * diag).powi(2)
+                && area[f] < SPECK_WIDTH * diag * long
+        })
+        .collect();
+    if speck.iter().all(|&s| s) {
+        return Vec::new();
+    }
+    (0..tri_face.len())
+        .filter(|&t| speck[tri_face[t] as usize])
+        .collect()
+}
+
 /// Pairs of triangles that touch across slivers (triangles without a normal).
 /// A sliver has no width, and neither has a run of them side by side: two
 /// triangles on its border that share a corner lie against each other.
@@ -522,7 +616,10 @@ fn across_slivers(
             _ => continue,
         };
         for v in corners(solid) {
-            border.entry((runs.find(sliver as u32), v)).or_default().push(solid);
+            border
+                .entry((runs.find(sliver as u32), v))
+                .or_default()
+                .push(solid);
         }
     }
     let mut out = Vec::new();
@@ -774,18 +871,62 @@ mod tests {
         assert_eq!(face_topology(&Solid::from_mesh(m)).face_count, 2);
     }
 
+    /// A quarter pipe with a small triangle raised off it where `size` says.
+    fn pipe_with_crumb(size: f64) -> Solid {
+        let at = |a: f64, z: f64| Pnt::new(10.0 * a.cos(), 10.0 * a.sin(), z);
+        let step = std::f64::consts::PI / 32.0;
+        let mut m = crate::mesh::TriMesh::new();
+        for k in 0..16 {
+            let (a, b) = (step * k as f64, step * (k + 1) as f64);
+            m.push_triangle(at(a, 0.0), at(b, 0.0), at(b, 30.0));
+            m.push_triangle(at(a, 0.0), at(b, 30.0), at(a, 30.0));
+        }
+        let (a, b) = (at(0.0, 30.0), at(step, 30.0));
+        let along = (b - a) * (size / (b - a).norm());
+        // standing on the rim, facing up
+        m.push_triangle(
+            a,
+            a + along,
+            a + along * 0.5 - Pnt::new(0.1 * size, 0.0, 0.0),
+        );
+        let mut s = Solid::from_mesh(m);
+        s.add_hint(crate::geom::Surface::Cylinder {
+            placement: crate::gp::Ax3::from_origin_normal(
+                Pnt::new(0.0, 0.0, 0.0),
+                Pnt::new(0.0, 0.0, 1.0),
+                Pnt::new(1.0, 0.0, 0.0),
+            ),
+            radius: 10.0,
+        });
+        s
+    }
+
+    #[test]
+    fn a_speck_beside_a_curved_face_is_not_a_face() {
+        assert_eq!(face_topology(&pipe_with_crumb(0.02)).face_count, 1);
+        assert_eq!(face_topology(&pipe_with_crumb(0.9)).face_count, 2);
+    }
+
     #[test]
     fn corners_in_line_do_not_add_faces() {
         use crate::brep_builder_api::{make_face, make_polygon};
         // a plate whose sides are drawn in many short pieces
         let mut pts = Vec::new();
-        for (x, y, dx, dy) in [(0., 0., 1., 0.), (30., 0., 0., 1.), (30., 30., -1., 0.), (0., 30., 0., -1.)] {
+        for (x, y, dx, dy) in [
+            (0., 0., 1., 0.),
+            (30., 0., 0., 1.),
+            (30., 30., -1., 0.),
+            (0., 30., 0., -1.),
+        ] {
             for k in 0..10 {
                 let d = 0.3 * (k * k) as f64;
                 pts.push(Pnt::new(x + dx * d, y + dy * d, 0.0));
             }
         }
-        let s = crate::brep_prim_api::make_prism(&make_face(make_polygon(&pts)), Pnt::new(0.0, 0.0, 4.0));
+        let s = crate::brep_prim_api::make_prism(
+            &make_face(make_polygon(&pts)),
+            Pnt::new(0.0, 0.0, 4.0),
+        );
         assert_eq!(face_topology(&s).face_count, 6);
     }
 
@@ -800,7 +941,9 @@ mod tests {
             pts.push(Pnt::new(12.0 + 4.0 * (z * 0.2).sin(), 0.0, z));
         }
         pts.push(Pnt::new(0.0, 0.0, 40.0));
-        let faces: Vec<Option<u32>> = (0..pts.len()).map(|i| (1..=14).contains(&i).then_some(0)).collect();
+        let faces: Vec<Option<u32>> = (0..pts.len())
+            .map(|i| (1..=14).contains(&i).then_some(0))
+            .collect();
         let s = crate::brep_prim_api::make_revol_faces(
             &make_polygon(&pts),
             Ax1::new(Pnt::new(0.0, 0.0, 0.0), Pnt::new(0.0, 0.0, 1.0)),
