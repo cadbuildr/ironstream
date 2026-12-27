@@ -283,6 +283,34 @@ fn blends_are_closed_exact_and_placement_free() {
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// A fillet wider than the corner it runs round is cut in many steps there;
+/// they are still one face per corner.
+#[test]
+fn a_fillet_round_tight_corners_has_one_face_per_corner() {
+    let k = 1.0 - 0.5f64.sqrt();
+    let o = outline(
+        "tight corners",
+        (1., 0.),
+        &[
+            To(29., 0.),
+            Arc(30. - k, k, 30., 1.),
+            To(30., 19.),
+            Arc(30. - k, 20. - k, 29., 20.),
+            To(1., 20.),
+            Arc(k, 20. - k, 0., 19.),
+            To(0., 1.),
+            Arc(k, k, 1., 0.),
+        ],
+    );
+    for tilted in [false, true] {
+        let r = design(&o, &[("Fillet", HEIGHT, 1.7)], tilted);
+        assert_eq!(flaws(&r), Vec::<String>::new());
+        // two ends, and a wall and a fillet for each of the eight sides
+        let faces = face_topology(&r.parts[0].solid).face_count;
+        assert!(faces <= 18, "tilted {tilted}: {faces} faces, not 18");
+    }
+}
+
 /// Designs that still come out open, and with how many edges. One joins the
 /// list only with a reason, and may not get worse.
 const KNOWN_OPEN: [(&str, usize); 1] = [

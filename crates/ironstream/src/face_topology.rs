@@ -33,6 +33,10 @@ use crate::gp::Pnt;
 use crate::topods::Solid;
 use std::collections::{BTreeMap, HashMap};
 
+/// A facet this parallel (cosine) to a surface's normal is on it: no need to
+/// look for a better one. A facet of an arc in 24 leans by 7.5 degrees.
+const WELL_ALIGNED: f64 = 0.99;
+
 /// A speck is smaller than a square of this side, and narrower than this, both
 /// relative to the solid's diagonal.
 const SPECK_SIZE: f64 = 2e-3;
@@ -182,7 +186,10 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         next += patch.face_count() as i32;
     }
 
-    // -- analytic classification (first hint that fits claims) ---------------
+    // -- analytic classification: the first hint that fits claims, unless a
+    // later one is clearly better aligned (where a pin crosses a drum, a strip
+    // of it lies near the drum's surface too, at an angle).
+    let mut aligned: Vec<f64> = hint_of.iter().map(|&h| f64::from(h >= 0)).collect();
     let mut seen_hints: Vec<String> = Vec::new();
     for (hi, h) in solid.hints().iter().enumerate() {
         if !is_classifiable(h) {
@@ -195,7 +202,7 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         seen_hints.push(tag);
         let tol = REL_ON_SURF * surf_scale(h) + ABS_TOL;
         for t in 0..nt {
-            if hint_of[t] >= 0 {
+            if aligned[t] >= WELL_ALIGNED {
                 continue;
             }
             let Some(gn) = normals[t] else { continue };
@@ -212,12 +219,12 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             {
                 continue;
             }
-            if let Some(an) = surf_normal(h, centroid) {
-                if gn.dot(an).abs() < 0.7 {
-                    continue;
-                }
+            let fit = surf_normal(h, centroid).map_or(0.7, |an| gn.dot(an).abs());
+            if fit < 0.7 || (hint_of[t] >= 0 && fit < aligned[t] + 0.05) {
+                continue;
             }
             hint_of[t] = hi as i32;
+            aligned[t] = fit;
         }
     }
 
@@ -869,6 +876,18 @@ mod tests {
             m.push_triangle(t[0], t[1], t[2]);
         }
         assert_eq!(face_topology(&Solid::from_mesh(m)).face_count, 2);
+    }
+
+    #[test]
+    fn a_pin_through_a_drum_keeps_its_own_face() {
+        let mp = MeshParams::default();
+        let shift = |x, z| crate::gp::Trsf::translation(Pnt::new(x, 0.0, z));
+        // the pin's axis is just inside the drum's wall
+        let drum = make_cylinder(73.0, 14.0, mp);
+        let pin = make_cylinder(4.0, 30.0, mp).transformed(&shift(76.0, -20.0));
+        let s = crate::brep_algo_api::fuse(&drum, &pin);
+        // two ends and a wall each
+        assert_eq!(face_topology(&s).face_count, 6);
     }
 
     /// A quarter pipe with a small triangle raised off it where `size` says.
