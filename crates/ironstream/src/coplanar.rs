@@ -418,12 +418,12 @@ fn retriangulate(
     if (got - want).abs() > 1e-6 * want.max(1e-12) {
         return None;
     }
+    let ccw = crate::earcut::turned(&flat, &tris) >= 0.0;
     Some(
         tris.into_iter()
             .map(|t| {
                 let (a, b, c) = (ids[t[0]], ids[t[1]], ids[t[2]]);
-                let nn = (m.verts[b] - m.verts[a]).cross(m.verts[c] - m.verts[a]);
-                if nn.dot(n) >= 0.0 {
+                if ccw {
                     [a, b, c]
                 } else {
                     [a, c, b]
@@ -495,7 +495,7 @@ mod tests {
         let a = make_box(Pnt::new(-5.0, -5.0, 0.0), 10.0, 10.0, 10.0);
         let mut c = make_cylinder(2.0, 20.0, MeshParams::default());
         c.transform(&crate::gp::Trsf::translation(Pnt::new(0.0, 0.0, -5.0)));
-        let raw = crate::bsp::subtract(a.mesh(), c.mesh()).welded(1e-6);
+        let raw = crate::bsp::subtract(a.mesh(), c.mesh(), crate::bsp::PLANE_EPS).welded(1e-6);
         let merged = merge_coplanar(&raw);
         assert!((merged.volume() - raw.volume()).abs() < 1e-6 * raw.volume());
         assert!(merged.tris.len() <= raw.tris.len());

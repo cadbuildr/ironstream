@@ -118,6 +118,8 @@ pub struct Solid {
     /// Provenance of freeform faces (lofted, thickened), like `hints` for
     /// analytic ones. Only `face_topology` reads it.
     patches: Vec<SmoothPatch>,
+    /// A surface, not a volume: open by design (see [`Solid::open_edges`]).
+    sheet: bool,
 }
 
 impl Solid {
@@ -127,6 +129,7 @@ impl Solid {
             hints: Vec::new(),
             brep: None,
             patches: Vec::new(),
+            sheet: false,
         }
     }
 
@@ -137,6 +140,7 @@ impl Solid {
             hints,
             brep: None,
             patches: Vec::new(),
+            sheet: false,
         }
     }
 
@@ -183,6 +187,7 @@ impl Solid {
             hints: Vec::new(),
             brep: None,
             patches: Vec::new(),
+            sheet: false,
         }
     }
 
@@ -200,6 +205,31 @@ impl Solid {
 
     pub fn into_mesh(self) -> TriMesh {
         self.mesh
+    }
+
+    /// Say that this is a surface, which may be open.
+    pub fn mark_sheet(&mut self) {
+        self.sheet = true;
+    }
+
+    pub fn is_sheet(&self) -> bool {
+        self.sheet
+    }
+
+    /// Edges where a solid's surface is open: zero for every sound one, and
+    /// for a sheet, whose edges are meant to be. The weld is relative to the
+    /// solid's size, so a small part is held to the same standard as a large
+    /// one.
+    pub fn open_edges(&self) -> usize {
+        if self.sheet {
+            return 0;
+        }
+        let b = self.bbox();
+        let diag = (0..3).map(|k| (b.max[k] - b.min[k]).powi(2)).sum::<f64>().sqrt();
+        if self.mesh.tris.is_empty() || !(diag > 0.0) {
+            return 0;
+        }
+        self.mesh.torn_edge_count(1e-6 * diag)
     }
 
     pub fn volume(&self) -> f64 {
@@ -225,6 +255,7 @@ impl Solid {
             hints: crate::geom::transform_hints(&self.hints, t),
             brep: self.brep.as_ref().and_then(|b| b.rigid_transformed(t)),
             patches: self.patches.iter().map(|p| p.transformed(t)).collect(),
+            sheet: self.sheet,
         }
     }
 
@@ -244,6 +275,7 @@ impl Solid {
             hints: self.hints.clone(),
             brep: self.brep.clone(),
             patches: self.patches.clone(),
+            sheet: self.sheet,
         }
     }
 }
@@ -274,5 +306,20 @@ impl Compound {
             m.extend(s.mesh());
         }
         m
+    }
+}
+
+#[cfg(test)]
+mod open_edge_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_triangle_is_seen_unless_the_shape_is_a_sheet() {
+        let mut s = crate::brep_prim_api::make_box(Pnt::origin(), 1.0, 2.0, 3.0);
+        assert_eq!(s.open_edges(), 0);
+        s.mesh_mut().tris.pop();
+        assert_eq!(s.open_edges(), 3);
+        s.mark_sheet();
+        assert_eq!(s.transformed(&Trsf::identity()).open_edges(), 0);
     }
 }

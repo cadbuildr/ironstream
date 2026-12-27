@@ -66,6 +66,8 @@ pub(crate) struct PatchIndex {
     tris: Vec<([Pnt; 3], Pnt, u32)>,
     cell: f64,
     grid: HashMap<[i64; 3], Vec<u32>>,
+    lo: [f64; 3],
+    hi: [f64; 3],
 }
 
 /// Fragments and patch triangles closer to parallel than this are one facet.
@@ -90,8 +92,13 @@ impl PatchIndex {
         // a few triangles much longer than the rest must not fill the grid
         let cell = mean.max(widest / 32.0).max(f64::MIN_POSITIVE);
         let mut grid: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
+        let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for (i, (t, _, _)) in tris.iter().enumerate() {
             let (lo, hi) = bounds(t);
+            for k in 0..3 {
+                low[k] = low[k].min(lo[k]);
+                high[k] = high[k].max(hi[k]);
+            }
             let (a, b) = (lo.map(|x| key(x, cell)), hi.map(|x| key(x, cell)));
             for x in a[0]..=b[0] {
                 for y in a[1]..=b[1] {
@@ -101,11 +108,21 @@ impl PatchIndex {
                 }
             }
         }
-        PatchIndex { tris, cell, grid }
+        PatchIndex {
+            tris,
+            cell,
+            grid,
+            lo: low,
+            hi: high,
+        }
     }
 
     /// The face whose triangle holds `p` (within `tol`) and is parallel to `n`.
     pub(crate) fn face_at(&self, p: Pnt, n: Pnt, tol: f64) -> Option<u32> {
+        let q = [p.x, p.y, p.z];
+        if (0..3).any(|k| q[k] < self.lo[k] - tol || q[k] > self.hi[k] + tol) {
+            return None;
+        }
         let range = |x: f64| key(x - tol, self.cell)..=key(x + tol, self.cell);
         for x in range(p.x) {
             for y in range(p.y) {
