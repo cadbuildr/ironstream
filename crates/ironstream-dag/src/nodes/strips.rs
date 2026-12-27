@@ -14,6 +14,10 @@ use super::loft_sheet::smooth_joint;
 /// A path or outline turning by more than this (degrees) has a corner there.
 const CORNER_DEG: f64 = 30.0;
 
+/// A joint this part of whose length (one in so many) is sharp is an edge: a
+/// bevel may run out to nothing along a plank.
+const SHARP_PART: usize = 5;
+
 /// Gaps between sections that differ by more than this are two stretches.
 const MAX_GAP_RATIO: f64 = 2.5;
 
@@ -90,7 +94,7 @@ impl SkinFaces {
                 let (a, b) = (normal(w, i), normal(w, (i + 1) % n));
                 a.dot(b) < cos * a.norm() * b.norm()
             };
-            2 * sections.windows(2).filter(turned).count() > gaps
+            SHARP_PART * sections.windows(2).filter(turned).count() > gaps
         };
         let ends: Vec<bool> = (0..n)
             .map(|i| {
@@ -312,6 +316,32 @@ mod tests {
             p(10.5, 18.0),
         ];
         assert_eq!(smooth_rows(&path), vec![0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn a_bevel_that_runs_out_is_an_edge() {
+        let line = |id| c(id, CurveKind::Line);
+        let curves: Vec<LoopCurve> = (0..5).map(line).collect();
+        let faces = |bevelled: usize| {
+            let sections: Vec<Vec<Pnt>> = (0..11)
+                .map(|i| {
+                    let drop = if i >= 11 - bevelled { 12.0 } else { 0.5 };
+                    [
+                        (0.0, 0.0),
+                        (10.0, 0.0),
+                        (20.0, drop),
+                        (20.0, 30.0),
+                        (0.0, 30.0),
+                    ]
+                    .map(|(x, y)| Pnt::new(x, y, 50.0 * i as f64))
+                    .to_vec()
+                })
+                .collect();
+            let mut f = SkinFaces::new(&sections[0], &curves).unwrap();
+            f.settle(&sections);
+            f.count
+        };
+        assert_eq!((faces(0), faces(4)), (4, 5));
     }
 
     #[test]
