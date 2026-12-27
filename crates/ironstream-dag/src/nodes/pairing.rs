@@ -46,15 +46,38 @@ pub fn first_match(prev: &[Pnt], prev_centre: Pnt, cur: &[Pnt], cur_centre: Pnt)
 
 #[cfg(test)]
 mod tests {
+    use super::super::geom_helpers::{CurveKind, LoopCurve};
+    use super::super::strips::SkinFaces;
     use super::*;
+    use ironstream::face_topology::face_topology;
 
-    /// Gear outline: `teeth` teeth of four unequal edges, turned by `deg`.
-    fn gear(teeth: usize, deg: f64, z: f64) -> Vec<Pnt> {
-        let pitch = 360.0 / teeth as f64;
-        (0..teeth)
+    const TEETH: usize = 17;
+    /// One tooth: a square step off the root circle, then a curved flank drawn
+    /// as short lines (radius, degrees).
+    const TOOTH: [(f64, f64); 16] = [
+        (43.4, 0.0),
+        (45.9, 0.0),
+        (47.9, 0.5),
+        (49.9, 1.3),
+        (51.8, 2.4),
+        (53.8, 3.6),
+        (55.8, 4.9),
+        (55.8, 6.6),
+        (55.8, 8.3),
+        (53.8, 9.6),
+        (51.8, 10.8),
+        (49.9, 11.9),
+        (47.9, 12.7),
+        (45.9, 13.2),
+        (43.4, 13.2),
+        (43.4, 17.2),
+    ];
+
+    fn gear(turn: f64, z: f64) -> Vec<Pnt> {
+        (0..TEETH)
             .flat_map(|t| {
-                [(8.0, 0.0), (8.0, 0.4), (10.0, 0.5), (10.0, 0.9)].map(|(r, f)| {
-                    let a = (deg + pitch * (t as f64 + f)).to_radians();
+                TOOTH.map(|(r, a)| {
+                    let a = (turn + a + 360.0 * t as f64 / TEETH as f64).to_radians();
                     Pnt::new(r * a.cos(), r * a.sin(), z)
                 })
             })
@@ -67,51 +90,62 @@ mod tests {
 
     #[test]
     fn a_turning_outline_keeps_its_corners() {
-        // the turn is one short edge: the nearest points are the wrong ones
-        let (a, b) = (gear(20, 0.0, 0.0), gear(20, 7.0, 1.0));
-        assert_eq!(first_match(&a, at(0.0), &b, at(1.0)), 0);
+        for turn in [3.0, -3.0] {
+            let (a, b) = (gear(0.0, 0.0), gear(turn, 8.0));
+            assert_eq!(first_match(&a, at(0.0), &b, at(8.0)), 0, "turned {turn}");
+        }
     }
 
     #[test]
     fn a_loop_drawn_from_another_point_is_turned_to_match() {
-        let (a, mut b) = (gear(20, 0.0, 0.0), gear(20, 0.0, 1.0));
+        let (a, mut b) = (gear(0.0, 0.0), gear(0.0, 8.0));
         b.rotate_left(3);
-        assert_eq!(first_match(&a, at(0.0), &b, at(1.0)), 77);
+        assert_eq!(first_match(&a, at(0.0), &b, at(8.0)), a.len() - 3);
     }
 
     #[test]
     fn unlike_outlines_pair_by_distance() {
-        let square = |r: f64, z: f64| {
+        let shape = |r: f64, z: f64| {
             [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
                 .map(|(x, y): (f64, f64)| Pnt::new(r * x, 0.5 * r * r * y, z))
                 .to_vec()
         };
-        let mut b = square(3.0, 1.0);
+        let mut b = shape(3.0, 1.0);
         b.rotate_left(1);
-        assert_eq!(first_match(&square(2.0, 0.0), at(0.0), &b, at(1.0)), 3);
+        assert_eq!(first_match(&shape(2.0, 0.0), at(0.0), &b, at(1.0)), 3);
     }
 
+    /// No face of a helical gear runs over the corner at the root of a tooth.
     #[test]
-    fn a_helical_gear_has_straight_teeth() {
-        let sections: Vec<Vec<Pnt>> = (0..12)
-            .map(|i| gear(20, 7.0 * i as f64, 4.0 * i as f64))
-            .collect();
-        let m = super::super::loft_sections(&sections).mesh().clone();
-        let area: f64 = m
-            .tris
-            .iter()
-            .map(|t| t.map(|i| m.verts[i]))
-            .map(|[a, b, c]| 0.5 * (b - a).cross(c - a).norm())
-            .sum();
-        // each strip is a little wider than its edge is long, being oblique
-        let round: f64 = (0..80)
-            .map(|j| sections[0][j].distance(sections[0][(j + 1) % 80]))
-            .sum();
-        let ends = 2.0 * std::f64::consts::PI * 81.0;
-        assert!(
-            area < 1.12 * (44.0 * round + ends),
-            "{area} for {}",
-            44.0 * round + ends
-        );
+    fn a_helical_gear_keeps_its_sharp_edges() {
+        for turn in [3.0, -3.0] {
+            let sections: Vec<Vec<Pnt>> = (0..12)
+                .map(|i| gear(turn * i as f64, 8.0 * i as f64))
+                .collect();
+            let curves: Vec<LoopCurve> = (0..sections[0].len())
+                .map(|k| LoopCurve {
+                    id: k as u32,
+                    kind: CurveKind::Line,
+                })
+                .collect();
+            let faces = SkinFaces::new(&sections[0], &curves).map(SkinFaces::ruled);
+            let solid = super::super::loft_sections_smooth(&sections, None, faces, false);
+            let (m, topo) = (solid.mesh(), face_topology(&solid));
+            let mut sides = std::collections::HashMap::new();
+            for (i, t) in m.tris.iter().enumerate() {
+                let v = t.map(|k| m.verts[k]);
+                let n = (v[1] - v[0]).cross(v[2] - v[0]).normalized();
+                for k in 0..3 {
+                    let (a, b) = (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]));
+                    if let Some((f, o)) = sides.insert((a, b), (topo.tri_face[i], n)) {
+                        let same: bool = f == topo.tri_face[i];
+                        assert!(
+                            !same || n.dot(o) > 0.7,
+                            "turned {turn}: a corner inside face {f}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
