@@ -1512,7 +1512,7 @@ fn loft_sections_smooth(
     let k = secs.len();
     let mut m = TriMesh::new();
     if let Some(f) = faces.as_mut() {
-        f.settle_rows(&secs);
+        f.settle(&secs);
     }
     let mut strips = Vec::new();
     for (row, w) in secs.windows(2).enumerate() {
