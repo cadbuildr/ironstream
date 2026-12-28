@@ -96,6 +96,9 @@ pub struct Compiler {
     prev_parts: std::collections::HashSet<instance::Key>,
     prev_ops: std::collections::HashSet<instance::Key>,
     flat_cache: std::collections::HashMap<instance::Key, state::FlatPatternRef>,
+    /// The latest compile had errors: its parts may lack a feature, and a
+    /// cached one would come back without its error.
+    failed: bool,
 }
 
 impl Compiler {
@@ -107,6 +110,7 @@ impl Compiler {
             prev_parts: Default::default(),
             prev_ops: Default::default(),
             flat_cache: Default::default(),
+            failed: false,
         }
     }
 
@@ -152,6 +156,7 @@ impl Compiler {
         self.prev_parts.clear();
         self.prev_ops.clear();
         self.flat_cache.clear();
+        self.failed = false;
     }
 
     pub fn compile(&mut self, input: &dag::CompilerInputDag) -> CompileResult {
@@ -166,6 +171,11 @@ impl Compiler {
         input: &dag::CompilerInputDag,
         on_part: &mut dyn FnMut(Progress),
     ) -> CompileResult {
+        // (Cleared here, not after the failed compile: `part_local` still
+        // serves that compile's parts.)
+        if self.failed {
+            self.clear();
+        }
         let mut state = State::new();
         state.mesh_params = self.mesh_params;
         state.part_cache = std::mem::take(&mut self.part_cache);
@@ -188,6 +198,8 @@ impl Compiler {
         self.flat_cache.retain(|k, _| parts_kept.contains_key(k));
         self.prev_parts = used_parts;
         self.prev_ops = used_ops;
+
+        self.failed = !state.errors.is_empty();
 
         let construction = construction::collect(input, &state);
 
