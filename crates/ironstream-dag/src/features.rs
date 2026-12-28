@@ -625,15 +625,20 @@ pub fn blend_misfit(
             EdgeKind::Line => vec![e.midpoint(), e.a + (e.b - e.a) * 0.25, e.a + (e.b - e.a) * 0.75],
             EdgeKind::Circle => vec![e.a],
         };
-        for p in starts {
-            let q1 = p + e.t1 * (k1 * (1.0 - 1e-4)) - e.n1 * eps;
-            let q2 = p + e.t2 * (k2 * (1.0 - 1e-4)) - e.n2 * eps;
-            if !crate::iou::point_in_mesh(&mesh, q1) || !crate::iou::point_in_mesh(&mesh, q2) {
-                return Some(format!(
-                    "{what} {size_max} is larger than the edges allow (the blend runs off a face next to the edge at ({:.3}, {:.3}, {:.3}))",
-                    p.x, p.y, p.z
-                ));
-            }
+        // On a face that tapers (the end of a wedge) the line may fall off near
+        // the thin end only; the neighbouring blend trims it there. So the
+        // blend has no room only where it runs off all along the edge.
+        let runs_off = |p: &Pnt| {
+            let q1 = *p + e.t1 * (k1 * (1.0 - 1e-4)) - e.n1 * eps;
+            let q2 = *p + e.t2 * (k2 * (1.0 - 1e-4)) - e.n2 * eps;
+            !crate::iou::point_in_mesh(&mesh, q1) || !crate::iou::point_in_mesh(&mesh, q2)
+        };
+        if starts.iter().all(runs_off) {
+            let p = starts[0];
+            return Some(format!(
+                "{what} {size_max} is larger than the edges allow (the blend runs off a face next to the edge at ({:.3}, {:.3}, {:.3}))",
+                p.x, p.y, p.z
+            ));
         }
     }
     None
@@ -1438,9 +1443,10 @@ pub fn extrude_tris(tris: &[[Pnt; 3]], v: Pnt) -> Solid {
 // ===================================================================
 
 /// A deferred edit of the part's running body (an operation with no `solid`
-/// input: it applies to whatever the part has built so far).
+/// input: it applies to whatever the part has built so far), or why it can't
+/// be made.
 #[derive(Clone)]
-pub struct Modifier(pub Arc<dyn Fn(&Solid) -> Solid + Send + Sync>);
+pub struct Modifier(pub Arc<dyn Fn(&Solid) -> Result<Solid, String> + Send + Sync>);
 
 impl std::fmt::Debug for Modifier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

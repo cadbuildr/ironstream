@@ -130,7 +130,8 @@ pub fn feature_history(
             |prefix: &[Solid], base: &Solid| prefix.last().cloned().unwrap_or_else(|| base.clone());
         match &op.shape {
             OpShape::Modify(m) => {
-                base = (m.0)(&running(&prefix, &base));
+                let before = running(&prefix, &base);
+                base = (m.0)(&before).unwrap_or(before); // the build reports why
                 slots.clear();
                 prefix.clear();
                 steps.push((oid.clone(), base.clone()));

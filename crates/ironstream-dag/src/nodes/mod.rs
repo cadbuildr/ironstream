@@ -432,7 +432,7 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         }
         // through all: as deep as the part's body so far reaches
         let both = cond == "THROUGH_ALL_BOTH";
-        let f = move |body: &Solid| -> Solid {
+        let f = move |body: &Solid| -> Result<Solid, String> {
             let b = body.bbox();
             let mut far: f64 = 0.0;
             for x in [b.min[0], b.max[0]] {
@@ -450,11 +450,11 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
             } else {
                 build(start, start + depth)
             };
-            if cut {
+            Ok(if cut {
                 ironstream::prelude::cut(body, &tool)
             } else {
                 fuse(body, &tool)
-            }
+            })
         };
         state.operations.insert(
             id.to_string(),
@@ -2937,7 +2937,15 @@ fn finalize_part(state: &mut State, id: &str, node: &DagNode) {
             OpShape::Modify(m) => {
                 let ops = std::mem::take(&mut run).into_iter().map(|x| x.1).collect();
                 body = apply_run(body, ops, state.mesh_params);
-                body = (m.0)(&body);
+                match (m.0)(&body) {
+                    Ok(edited) => body = edited,
+                    Err(why) => {
+                        let ty = state.type_of.get(oid).cloned().unwrap_or_default();
+                        state.error(format!(
+                            "{ty}#{oid} in part {name}: {why}; the part is shown without it"
+                        ));
+                    }
+                }
             }
             _ => run.push((oid.clone(), op)),
         }

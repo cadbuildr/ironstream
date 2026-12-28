@@ -155,13 +155,29 @@ pub(super) fn emit<F>(state: &mut State, id: &str, node: &DagNode, f: F)
 where
     F: Fn(&Solid) -> Solid + Send + Sync + 'static,
 {
+    try_emit(state, id, node, move |s| Ok(f(s)));
+}
+
+/// `emit` for an edit that can fail: the body stays as it was and the reason
+/// is an error of the build.
+fn try_emit<F>(state: &mut State, id: &str, node: &DagNode, f: F)
+where
+    F: Fn(&Solid) -> Result<Solid, String> + Send + Sync + 'static,
+{
     let has_input = ["solid", "body", "shape", "operation"]
         .iter()
         .any(|k| dep_id(&node.deps, k).is_some());
     let op = if has_input {
         match input_op(state, node) {
             Some(base) => {
-                let solid = f(&base.solid);
+                let solid = match f(&base.solid) {
+                    Ok(solid) => solid,
+                    Err(why) => {
+                        let ty = state.type_of.get(id).cloned().unwrap_or_default();
+                        state.error(format!("{ty}#{id}: {why}"));
+                        return;
+                    }
+                };
                 OpResult {
                     solid,
                     cut: base.cut,
@@ -204,9 +220,9 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
     if mode == BlendMode::Fillet {
         match super::solids_extra::radius_law(state, node, size, size_end) {
             Some(Ok(law)) => {
-                emit(state, id, node, move |s| {
+                try_emit(state, id, node, move |s| {
                     let edges = features::select_edges(&features::find_edges(s), &rule);
-                    super::solids_extra::blend_law(s, &edges, &law)
+                    left(s, super::solids_extra::blend_law(s, &edges, &law))
                 });
                 return;
             }
@@ -217,19 +233,23 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             None => {}
         }
     }
-    // With an input body the blend runs now: refuse one that cannot fit
-    // instead of keeping the input unchanged with no error (#1800).
-    if let Some(base) = input_op(state, node) {
-        let edges = features::select_edges(&features::find_edges(&base.solid), &rule);
-        if let Some(why) = features::blend_misfit(&base.solid, &edges, size, size_end, mode, size2) {
-            state.error(format!("{ty}#{id}: {why}"));
-            return;
-        }
-    }
-    emit(state, id, node, move |s| {
+    // Refuse a blend that cannot fit, on an input body (#1800) or on the part's
+    // running body (#3347): OCCT raises for these.
+    try_emit(state, id, node, move |s| {
         let edges = features::select_edges(&features::find_edges(s), &rule);
-        features::blend(s, &edges, size, size_end, mode, size2).0
+        match features::blend_misfit(s, &edges, size, size_end, mode, size2) {
+            Some(why) => Err(why),
+            None => left(s, features::blend(s, &edges, size, size_end, mode, size2).0),
+        }
     });
+}
+
+/// A blend rounds or cuts edges: one that leaves nothing of the body failed.
+fn left(before: &Solid, after: Solid) -> Result<Solid, String> {
+    if after.is_empty() && !before.is_empty() {
+        return Err("nothing is left of the body, the blend is too large for its edges".into());
+    }
+    Ok(after)
 }
 
 /// Planar faces facing `up` at the body's highest level along it.
@@ -485,7 +505,7 @@ pub fn op_select_bodies(state: &mut State, ty: &str, id: &str, node: &DagNode) {
                         out = if out.is_empty() { l } else { fuse(&out, &l) };
                     }
                 }
-                out
+                Ok(out)
             }))),
         },
     );
