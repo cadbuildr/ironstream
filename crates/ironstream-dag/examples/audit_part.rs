@@ -1,10 +1,11 @@
 //! Measure one design for the kernel audit (`tools/audit`): what a reference
 //! kernel must agree with, and what must hold with no reference at all.
 //!
-//! usage: audit_part <dag.json> [--tilt] [--stl out.stl]
+//! usage: audit_part <dag.json> [--tilt] [--stl out.stl] [--step out]
 //!
 //! Prints one JSON line: volume, area, centroid, bbox, `torn` (mesh edges not
-//! used once in each direction), `sliver` (needle triangles), `faces`/`edges`
+//! used once in each direction), `step_open` (the same for the edges of the
+//! STEP file), `sliver` (needle triangles), `faces`/`edges`
 //! as the viewer draws them, `creased` (length of sharp edge inside a face: two
 //! faces drawn as one, or stairs on a smooth one). `--tilt` turns and moves the root first: every
 //! number but the centroid and the box must stay the same.
@@ -19,11 +20,12 @@ fn main() {
         tilt(&mut dag);
     }
     let text = dag.to_string();
-    let stl = a.iter().position(|x| x == "--stl").map(|i| a[i + 1].clone());
+    let out = |flag| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
+    let (stl, step) = (out("--stl"), out("--step"));
     // booleans recurse deeply: the same 64 MB stack the wasm build has
     let run = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || measure(&text, stl))
+        .spawn(move || measure(&text, stl, step))
         .unwrap()
         .join();
     match run {
@@ -47,13 +49,23 @@ fn tilt(dag: &mut Value) {
     p["position"] = json!([13.7, -41.3, 27.9]);
 }
 
-fn measure(text: &str, stl: Option<String>) -> Value {
+fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
     let t = std::time::Instant::now();
     let r = match ironstream_dag::compile_json(text) {
         Ok(r) => r,
         Err(e) => return json!({ "crash": e }),
     };
     let ms = t.elapsed().as_secs_f64() * 1e3;
+    let t = std::time::Instant::now();
+    let mut step_open = 0;
+    for (i, p) in r.parts.iter().enumerate() {
+        let file = ironstream_dag::part_step(p);
+        step_open += ironstream::analytic_step::step_open_edges(&file);
+        if let Some(path) = &step {
+            std::fs::write(format!("{path}.{i}.step"), file).unwrap();
+        }
+    }
+    let step_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut all = TriMesh::new();
     let (mut faces, mut edges, mut creased) = (0u32, 0usize, 0.0);
     for p in &r.parts {
@@ -115,7 +127,7 @@ fn measure(text: &str, stl: Option<String>) -> Value {
     json!({
         "ms": ms, "tris": all.tris.len(), "vol": vol, "area": area, "c": [c.x, c.y, c.z],
         "bbox": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
-        "torn": torn, "gap": gap / diag, "sliver": sliver, "nan": nan,
+        "torn": torn, "step_open": step_open, "step_ms": step_ms, "gap": gap / diag, "sliver": sliver, "nan": nan,
         "faces": faces, "edges": edges, "creased": creased, "errors": r.errors, "unsupported": r.unsupported,
     })
 }

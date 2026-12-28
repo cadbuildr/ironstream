@@ -162,7 +162,7 @@ pub(crate) fn surf_normal(s: &Surface, p: Pnt) -> Option<Pnt> {
 // boundary loops
 // ---------------------------------------------------------------------------
 
-/// Directed boundary edges of a triangle group -> closed vertex loops.
+/// One group per connected region.
 fn split_components(tris: &[[usize; 3]], groups: Vec<FaceGroup>) -> Vec<FaceGroup> {
     let mut out = Vec::with_capacity(groups.len());
     for g in groups {
@@ -213,6 +213,49 @@ fn split_components(tris: &[[usize; 3]], groups: Vec<FaceGroup>) -> Vec<FaceGrou
     out
 }
 
+/// Give each triangle too thin to have a normal to the face across its longest
+/// edge. Left out, it would leave a slit: the faces on its two sides have
+/// different vertices there, so they could not share an edge.
+fn adopt_slivers(
+    tris: &[[usize; 3]],
+    verts: &[Pnt],
+    mut slivers: Vec<usize>,
+    owner: &mut [Option<usize>],
+    groups: &mut [FaceGroup],
+) {
+    if slivers.is_empty() {
+        return;
+    }
+    let mut across: HashMap<(usize, usize), usize> = HashMap::new();
+    for (ti, &[a, b, c]) in tris.iter().enumerate() {
+        across.extend([((a, b), ti), ((b, c), ti), ((c, a), ti)]);
+    }
+    // A sliver between two slivers waits for one of them to get a face.
+    loop {
+        let before = slivers.len();
+        slivers.retain(|&ti| {
+            let [a, b, c] = tris[ti];
+            let mut edges = [(a, b), (b, c), (c, a)];
+            edges.sort_by(|x, y| {
+                let len = |e: &(usize, usize)| verts[e.0].distance(verts[e.1]);
+                len(y).total_cmp(&len(x))
+            });
+            let face = edges
+                .iter()
+                .find_map(|&(u, v)| across.get(&(v, u)).and_then(|&t| owner[t]));
+            if let Some(gi) = face {
+                owner[ti] = Some(gi);
+                groups[gi].tris.push(ti);
+            }
+            face.is_none()
+        });
+        if slivers.is_empty() || slivers.len() == before {
+            return;
+        }
+    }
+}
+
+/// Directed boundary edges of a triangle group -> closed vertex loops.
 fn boundary_loops(tris: &[[usize; 3]], group: &[usize]) -> Vec<Vec<usize>> {
     use std::collections::HashSet;
     let mut dir: HashSet<(usize, usize)> = HashSet::new();
@@ -793,12 +836,11 @@ fn chain_oriented_edges(
     emit: &mut Emit,
     verts: &[Pnt],
 ) -> Vec<String> {
-    let mut key: Vec<usize> = chain.to_vec();
-    key.sort_unstable();
-    key.dedup();
-    if let Some(ids) = edge_table.get(&key) {
-        // The other face of a consistently-wound manifold traverses this
-        // boundary in the opposite direction: reverse order, flip sense.
+    // The face on the other side goes along this boundary the opposite way:
+    // reverse order, flip sense. An edge belongs to two faces only, so a second
+    // pair of faces that meets here (two bodies that touch) gets its own.
+    let back: Vec<usize> = chain.iter().rev().copied().collect();
+    if let Some(ids) = edge_table.remove(&back) {
         return ids
             .iter()
             .rev()
@@ -827,7 +869,7 @@ fn chain_oriented_edges(
         let oe = emit.e.add(&format!("ORIENTED_EDGE('',*,*,#{ec},.T.)"));
         refs.push(format!("#{oe}"));
     }
-    edge_table.insert(key, ids);
+    edge_table.insert(chain.to_vec(), ids);
     refs
 }
 
@@ -860,6 +902,24 @@ fn loop_area(loop_verts: &[usize], verts: &[Pnt]) -> f64 {
         n = n + p.cross(q);
     }
     0.5 * n.norm()
+}
+
+/// How many edges of a STEP file are not used once by each of two faces, going
+/// opposite ways. Other programs read a solid only when there are none.
+pub fn step_open_edges(step: &str) -> usize {
+    let mut uses: HashMap<&str, (u32, u32)> = HashMap::new();
+    for part in step.split("ORIENTED_EDGE('',*,*,").skip(1) {
+        let Some((edge, rest)) = part.split_once(',') else {
+            continue;
+        };
+        let n = uses.entry(edge).or_default();
+        if rest.starts_with(".T.") {
+            n.0 += 1;
+        } else {
+            n.1 += 1;
+        }
+    }
+    uses.values().filter(|n| **n != (1, 1)).count()
 }
 
 /// Serialize a solid to STEP with analytic faces where provenance allows.
@@ -979,6 +1039,7 @@ fn emit_solid_brep(e: &mut StepEmitter, solid: &Solid, name: &str) -> usize {
     }
 
     // planar clustering of the remainder
+    let mut slivers: Vec<usize> = Vec::new();
     let mut plane_key: HashMap<(i64, i64, i64, i64), usize> = HashMap::new();
     for (ti, t) in m.tris.iter().enumerate() {
         if owner[ti].is_some() {
@@ -987,7 +1048,8 @@ fn emit_solid_brep(e: &mut StepEmitter, solid: &Solid, name: &str) -> usize {
         let (a, b, c) = (m.verts[t[0]], m.verts[t[1]], m.verts[t[2]]);
         let n = (b - a).cross(c - a);
         if n.norm() < ABS_TOL {
-            continue; // degenerate sliver
+            slivers.push(ti);
+            continue;
         }
         let n = n.normalized();
         let d = n.dot(a);
@@ -1003,6 +1065,8 @@ fn emit_solid_brep(e: &mut StepEmitter, solid: &Solid, name: &str) -> usize {
         owner[ti] = Some(gi);
         groups[gi].tris.push(ti);
     }
+
+    adopt_slivers(&m.tris, &m.verts, slivers, &mut owner, &mut groups);
 
     // One STEP face per connected region: coplanar stud tops or the flanks of
     // separate teeth on one cylinder are distinct faces, and a face whose
@@ -1051,7 +1115,12 @@ fn emit_solid_brep(e: &mut StepEmitter, solid: &Solid, name: &str) -> usize {
             // closed surface with no boundary (e.g. a lone full sphere): STEP
             // still wants a bound — fall back to faceted for this group.
             for &ti in &g.tris {
-                face_ids.push(emit_faceted_triangle(&mut emit, &m.verts, m.tris[ti]));
+                face_ids.push(emit_faceted_triangle(
+                    &mut emit,
+                    &m.verts,
+                    m.tris[ti],
+                    &mut edge_table,
+                ));
             }
             continue;
         }
@@ -1157,15 +1226,17 @@ fn pick_perp(n: Pnt) -> Pnt {
     n.cross(cand).normalized()
 }
 
-fn emit_faceted_triangle(emit: &mut Emit, verts: &[Pnt], t: [usize; 3]) -> usize {
+fn emit_faceted_triangle(
+    emit: &mut Emit,
+    verts: &[Pnt],
+    t: [usize; 3],
+    edge_table: &mut HashMap<Vec<usize>, Vec<usize>>,
+) -> usize {
     let (a, b, c) = (verts[t[0]], verts[t[1]], verts[t[2]]);
     let n = (b - a).cross(c - a).normalized();
     let mut oriented = Vec::new();
     for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-        let fe = FittedEdge::Line { a: u, b: v };
-        let ec = emit.edge(&fe, verts);
-        let oe = emit.e.add(&format!("ORIENTED_EDGE('',*,*,#{ec},.T.)"));
-        oriented.push(format!("#{oe}"));
+        oriented.extend(chain_oriented_edges(&[u, v], false, edge_table, emit, verts));
     }
     let el = emit
         .e
@@ -1283,6 +1354,34 @@ mod tests {
             step.matches("FACE_BOUND('").count() <= 4,
             "clean boundary after T-junction resolution"
         );
+    }
+
+    /// A whole sphere or ring has no edge of its own: it is written as facets,
+    /// which must share theirs.
+    #[test]
+    fn whole_sphere_and_ring_are_closed_solids() {
+        use crate::brep_prim_api::{make_sphere, make_torus};
+        let mp = MeshParams::default();
+        for solid in [make_sphere(5.0, mp), make_torus(10.0, 1.5, mp)] {
+            let step = write_step_analytic(&solid, "round");
+            assert!(step.matches("ADVANCED_FACE").count() > 10);
+            assert_eq!(step_open_edges(&step), 0);
+        }
+    }
+
+    /// Two walls with a triangle too thin for a normal between them.
+    #[test]
+    fn a_sliver_between_two_faces_leaves_no_slit() {
+        let p = |x: f64, y: f64, z: f64| Pnt::new(x, y, z);
+        let mut m = TriMesh::new();
+        let (a, b, c, d) = (p(0., 0., 0.), p(10., 0., 0.), p(0., 10., 0.), p(0., 0., 10.));
+        let mid = p(5.0, 0.0, 1e-6); // just off the edge a-b
+        for t in [[a, c, b], [a, d, c], [b, c, d], [a, mid, d], [mid, b, d], [a, b, mid]] {
+            m.push_triangle(t[0], t[1], t[2]);
+        }
+        let step = write_step_analytic(&Solid::from_mesh(m), "sliver");
+        assert_eq!(step_open_edges(&step), 0);
+        assert_eq!(step.matches("ADVANCED_FACE").count(), 4);
     }
 
     #[test]
