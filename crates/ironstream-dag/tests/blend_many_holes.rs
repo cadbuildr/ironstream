@@ -23,7 +23,7 @@ fn plate(n: usize) -> Solid {
 /// Triangles of the plate with every edge filleted, and the volume that took.
 fn filleted(n: usize) -> (usize, f64) {
     let body = plate(n);
-    let (out, _) = blend(&body, &find_edges(&body), 1.0, None, BlendMode::Fillet, None);
+    let (out, _) = blend(&body, &find_edges(&body), 1.0, None, BlendMode::Fillet, None).expect("a blend");
     assert_eq!(out.mesh().torn_edge_count(1e-6), 0, "{n} x {n} holes: torn");
     (out.mesh().tris.len(), body.volume() - out.volume())
 }

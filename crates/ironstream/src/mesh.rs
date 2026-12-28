@@ -151,6 +151,9 @@ pub(crate) fn weld_map(verts: &[Pnt], tol: f64) -> (Vec<Pnt>, Vec<usize>) {
     (out, remap)
 }
 
+/// Points [`TriMesh::conformed`] always inserts, however few triangles there are.
+const MOST_POINTS: usize = 1_000_000;
+
 impl TriMesh {
     pub fn new() -> Self {
         Self::default()
@@ -487,7 +490,11 @@ impl TriMesh {
                 mids.push(on.into_iter().map(|x| x.1).collect());
             }
         }
-        if mids.is_empty() {
+        // Splinters piled up along one line each get every point of the others:
+        // thousands turn into tens of millions, and the memory runs out. Such a
+        // surface is past repair, so leave it open for the caller to see.
+        let points: usize = mids.iter().map(Vec::len).sum();
+        if mids.is_empty() || points > MOST_POINTS.max(20 * self.tris.len()) {
             return self.clone();
         }
         let mut out = TriMesh {

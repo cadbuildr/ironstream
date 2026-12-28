@@ -239,7 +239,7 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
         let edges = features::select_edges(&features::find_edges(s), &rule);
         match features::blend_misfit(s, &edges, size, size_end, mode, size2) {
             Some(why) => Err(why),
-            None => left(s, features::blend(s, &edges, size, size_end, mode, size2).0),
+            None => left(s, features::blend(s, &edges, size, size_end, mode, size2)?.0),
         }
     });
 }
