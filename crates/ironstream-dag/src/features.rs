@@ -17,6 +17,7 @@
 //! * **Rules** follow the OCCT kernel's `applyEdgeFinder` / face finder
 //!   semantics.
 
+use ironstream::mesh::BBox;
 use ironstream::prelude::*;
 use ironstream::smooth_patch::SmoothPatch;
 use std::collections::{HashMap, HashSet};
@@ -994,13 +995,36 @@ pub fn blend(
         return (solid.clone(), 0);
     }
     let count = tools.len();
-    // one cut per tool: neighbouring tools overlap at shared corners with
-    // nearly coplanar faces, which a single union of all tools mis-classifies
+    // Neighbouring tools overlap at shared corners with nearly coplanar faces,
+    // which a single union of all tools mis-classifies: those are cut one after
+    // the other. Tools apart from each other share a pass over the body.
     let mut out = solid.clone();
-    for t in &tools {
-        out = cut(&out, t);
+    for pass in passes(tools) {
+        out = cut_all(&out, &pass);
     }
     (out, count)
+}
+
+/// Sort `tools` into passes: no two in one pass meet, and of two that meet the
+/// earlier one is in the earlier pass.
+fn passes(tools: Vec<Solid>) -> Vec<Vec<Solid>> {
+    let mut out: Vec<Vec<Solid>> = Vec::new();
+    let mut boxes: Vec<Vec<BBox>> = Vec::new();
+    for t in tools {
+        let b = t.bbox();
+        let gap = 1e-3 * (0..3).map(|k| b.max[k] - b.min[k]).fold(0.0, f64::max);
+        let meets = |o: &BBox| {
+            (0..3).all(|k| b.min[k] <= o.max[k] + gap && o.min[k] <= b.max[k] + gap)
+        };
+        let at = boxes.iter().rposition(|pass| pass.iter().any(meets)).map_or(0, |i| i + 1);
+        if at == out.len() {
+            out.push(Vec::new());
+            boxes.push(Vec::new());
+        }
+        out[at].push(t);
+        boxes[at].push(b);
+    }
+    out
 }
 
 // ===================================================================
