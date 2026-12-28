@@ -1418,10 +1418,10 @@ mod tests {
     fn boxes_that_touch_along_an_edge_stay_closed() {
         let mut m = TriMesh::new();
         for d in [0.0, 10.0] {
-            let b = make_box(10.0, 10.0, 10.0);
+            let b = make_box(Pnt::new(d, d, 0.0), 10.0, 10.0, 10.0);
             let c = b.mesh();
             for t in &c.tris {
-                let [x, y, z] = t.map(|i| c.verts[i] + Pnt::new(d, d, 0.0));
+                let [x, y, z] = t.map(|i| c.verts[i]);
                 m.push_triangle(x, y, z);
             }
         }
