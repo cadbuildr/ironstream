@@ -17,6 +17,7 @@
 //! * **Rules** follow the OCCT kernel's `applyEdgeFinder` / face finder
 //!   semantics.
 
+use ironstream::mesh::BBox;
 use ironstream::prelude::*;
 use ironstream::smooth_patch::SmoothPatch;
 use std::collections::{HashMap, HashSet};
@@ -948,7 +949,7 @@ fn blend_faces(chain: &[Run], closed: bool) -> Vec<u32> {
 /// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
 /// `size_end` makes a straight-edge fillet's radius vary linearly from `size`
 /// at the edge start to `size_end` at its end. Returns the solid and the number
-/// of cuts made.
+/// of cuts made, or why it could not be built.
 ///
 /// Edges that follow one another are cut by one tool swept along all of them.
 /// One tool per edge does not work on an outline: at an inside corner two
@@ -961,7 +962,7 @@ pub fn blend(
     size_end: Option<f64>,
     mode: BlendMode,
     size2: Option<f64>,
-) -> (Solid, usize) {
+) -> Result<(Solid, usize), String> {
     let mut tools: Vec<Solid> = Vec::new();
     let varying = size_end.filter(|s1| (s1 - size).abs() > 1e-12);
     let mut plain: Vec<Edge> = Vec::new();
@@ -991,16 +992,90 @@ pub fn blend(
         tools.extend(outline_tools(solid, &chain, closed, size, mode, size2));
     }
     if tools.is_empty() {
-        return (solid.clone(), 0);
+        return Ok((solid.clone(), 0));
     }
     let count = tools.len();
-    // one cut per tool: neighbouring tools overlap at shared corners with
-    // nearly coplanar faces, which a single union of all tools mis-classifies
-    let mut out = solid.clone();
-    for t in &tools {
-        out = cut(&out, t);
+    // Neighbouring tools overlap at shared corners with nearly coplanar faces,
+    // which a single union of all tools mis-classifies: those are cut one after
+    // the other. Tools apart from each other share a pass over the body.
+    // Where a cut leaves splinters that cannot be merged again, every further
+    // one multiplies them, until the memory runs out. That is rare, and which
+    // cuts do it is luck: try shared passes, then one cut per tool, then say so.
+    let given: usize = tools.iter().chain([solid]).map(|s| s.mesh().tris.len()).sum();
+    let one_each = || tools.chunks(1).map(<[Solid]>::to_vec).collect();
+    let out = cut_in_passes(solid, passes(&tools), GROWTH * given)
+        .or_else(|| cut_in_passes(solid, one_each(), MOST_TRIANGLES.max(GROWTH_ONE_EACH * given)))
+        .ok_or("the body breaks into too many pieces: use fewer edges, or another size")?;
+    Ok((out, count))
+}
+
+/// How many times the triangles of the body and its tools a blend may reach
+/// in shared passes. More, and one cut per tool may do better.
+const GROWTH: usize = 3;
+/// The same with one cut per tool, where more is an error. A blend with few
+/// tools can pass 20 times and still build, so never below `MOST_TRIANGLES`:
+/// that many still fit in memory.
+const GROWTH_ONE_EACH: usize = 20;
+const MOST_TRIANGLES: usize = 1_000_000;
+
+/// Cut the tools pass by pass, or `None` once there are more than `most`
+/// triangles.
+fn cut_in_passes(solid: &Solid, passes: Vec<Vec<Solid>>, most: usize) -> Option<Solid> {
+    passes.iter().try_fold(solid.clone(), |out, pass| {
+        let out = cut_all(&out, pass);
+        (out.mesh().tris.len() <= most).then_some(out)
+    })
+}
+
+/// Sort `tools` into passes: no two in one pass meet, and of two that meet the
+/// earlier one is in the earlier pass.
+fn passes(tools: &[Solid]) -> Vec<Vec<Solid>> {
+    let mut out: Vec<Vec<Solid>> = Vec::new();
+    let mut boxes: Vec<Vec<BBox>> = Vec::new();
+    for t in tools {
+        let b = t.bbox();
+        let gap = 1e-3 * (0..3).map(|k| b.max[k] - b.min[k]).fold(0.0, f64::max);
+        let meets = |o: &BBox| {
+            (0..3).all(|k| b.min[k] <= o.max[k] + gap && o.min[k] <= b.max[k] + gap)
+        };
+        let at = boxes.iter().rposition(|pass| pass.iter().any(meets)).map_or(0, |i| i + 1);
+        if at == out.len() {
+            out.push(Vec::new());
+            boxes.push(Vec::new());
+        }
+        out[at].push(t.clone());
+        boxes[at].push(b);
     }
-    (out, count)
+    out
+}
+
+#[cfg(test)]
+mod pass_tests {
+    use super::*;
+
+    fn cube(x: f64, size: f64) -> Solid {
+        make_box(Pnt::new(x, 0.0, 0.0), size, size, size)
+    }
+
+    #[test]
+    fn tools_that_meet_keep_their_order_and_the_others_share_a_pass() {
+        // the 2nd meets the 1st, the 4th the 2nd; the 3rd stands alone
+        let tools = [cube(0.0, 2.0), cube(1.0, 3.0), cube(20.0, 2.0), cube(3.5, 2.0)];
+        let at: Vec<Vec<f64>> = passes(&tools)
+            .iter()
+            .map(|pass| pass.iter().map(|t| t.bbox().min[0]).collect())
+            .collect();
+        assert_eq!(at, [vec![0.0, 20.0], vec![1.0], vec![3.5]]);
+    }
+
+    #[test]
+    fn a_body_that_grows_past_the_limit_is_given_up() {
+        let body = cube(0.0, 10.0);
+        let hole = make_box(Pnt::new(4.0, 4.0, -1.0), 2.0, 2.0, 12.0);
+        let cut = |most| cut_in_passes(&body, vec![vec![hole.clone()]], most);
+        assert_eq!(cut(1000).expect("a plain hole").volume().round(), 960.0);
+        assert!(cut(12).is_none());
+    }
 }
 
 // ===================================================================
