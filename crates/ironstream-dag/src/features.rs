@@ -196,6 +196,21 @@ impl Edge {
     pub fn convex(&self) -> bool {
         self.t1.dot(self.n2) < -1e-9 && self.t2.dot(self.n1) < -1e-9
     }
+    /// An inside corner: a blend there adds material.
+    pub fn concave(&self) -> bool {
+        self.t1.dot(self.n2) > 1e-9 && self.t2.dot(self.n1) > 1e-9
+    }
+    /// Whether `p` lies on the edge.
+    fn holds(&self, p: Pnt, tol: f64) -> bool {
+        match self.kind {
+            EdgeKind::Line => {
+                let d = self.b - self.a;
+                let f = ((p - self.a).dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                (self.a + d * f - p).norm() <= tol
+            }
+            EdgeKind::Circle => self.facets.iter().any(|f| f.holds(p, tol)),
+        }
+    }
 }
 
 /// A stretch of mesh edge between two faces: end vertices, then each side's
@@ -591,7 +606,7 @@ pub fn skin(rings: &[Vec<Pnt>], closed: bool) -> Solid {
     solid_from_tris(m)
 }
 
-/// Why a blend of `size` cannot fit on the convex `edges` of `solid`, or None
+/// Why a blend of `size` cannot fit on the `edges` of `solid`, or None
 /// when it fits. A fillet (or chamfer) meets each face of an edge at a line
 /// `k` away from the edge; when that line falls off the face, the blend has no
 /// room. OCCT raises for these, so a build must not quietly keep the input
@@ -604,14 +619,14 @@ pub fn blend_misfit(
     mode: BlendMode,
     size2: Option<f64>,
 ) -> Option<String> {
-    let convex: Vec<&Edge> = edges.iter().filter(|e| e.convex()).collect();
-    if convex.is_empty() || !(size > 0.0) {
+    let sharp: Vec<&Edge> = edges.iter().filter(|e| e.convex() || e.concave()).collect();
+    if sharp.is_empty() || !(size > 0.0) {
         return None;
     }
     let mesh = solid.mesh();
     let size_max = size_end.map_or(size, |s1| size.max(s1));
     let what = if mode == BlendMode::Chamfer { "distance" } else { "radius" };
-    for e in convex {
+    for e in sharp {
         let th = e.t1.dot(e.t2).clamp(-1.0, 1.0).acos();
         let (k1, k2) = if mode == BlendMode::Chamfer {
             (size_max, size2.unwrap_or(size_max))
@@ -744,13 +759,12 @@ fn carry_on(p: &Run, q: &Run, tol: f64, two_sizes: bool) -> Option<Run> {
     (fits(&r) && !(two_sizes && r.swapped != p.swapped)).then_some(r)
 }
 
-/// Convex edges as outlines: runs that follow one another, and whether the
+/// Edges as outlines: runs that follow one another, and whether the
 /// last leads back to the first. A corner where more than two blended edges
 /// meet ends the outlines there.
 fn outlines(edges: &[Edge], tol: f64, two_sizes: bool) -> Vec<(Vec<Run>, bool)> {
     let runs: Vec<Run> = edges
         .iter()
-        .filter(|e| e.convex())
         .flat_map(|e| match e.kind {
             EdgeKind::Line => vec![Run::of(e)],
             EdgeKind::Circle => e.facets.iter().map(Run::of).collect(),
@@ -806,7 +820,22 @@ fn outlines(edges: &[Edge], tol: f64, two_sizes: bool) -> Vec<(Vec<Run>, bool)> 
     out
 }
 
-/// The tools that cut one outline: a single sweep, mitred at its corners.
+/// The normal of the face an edge along `d` ends at in `at`: of the faces there
+/// that are not the edge's own two (`sides`), the one most across the edge.
+fn end_face(mesh: &TriMesh, at: Pnt, d: Pnt, sides: [Pnt; 2]) -> Option<Pnt> {
+    let tol = 1e-6 * scale_of(mesh);
+    mesh.tris
+        .iter()
+        .map(|t| t.map(|i| mesh.verts[i]))
+        .filter(|t| t.iter().any(|p| (*p - at).norm() <= tol))
+        .map(|[a, b, c]| (b - a).cross(c - a))
+        .filter(|n| n.norm() > tol * tol)
+        .map(unit)
+        .filter(|n| n.dot(d) > 0.1 && sides.iter().all(|s| s.dot(*n) < 1.0 - 1e-6))
+        .max_by(|p, q| p.dot(d).total_cmp(&q.dot(d)))
+}
+
+/// The tools that cut (or `fill`) one outline: a single sweep, mitred at its corners.
 /// Where a corner turns tighter than the blend is wide the sweep would run
 /// backwards, so it stops there and starts again: both parts then simply run
 /// out through the corner, which is exact on a convex one.
@@ -817,6 +846,7 @@ fn outline_tools(
     size: f64,
     mode: BlendMode,
     size2: Option<f64>,
+    fill: bool,
 ) -> Vec<Solid> {
     let n = chain.len();
     // joint[i]: the section shared by run i and the one after it
@@ -864,7 +894,15 @@ fn outline_tools(
         let ext = 1e-3 * size;
         let mid = at + (sec[1] + sec[sec.len() - 1] - at * 2.0) * 0.25;
         let wall = crate::iou::point_in_mesh(mesh, mid + d * ext);
-        let by = if wall { 0.0 } else { ext };
+        if fill && !wall {
+            // added material ends in the face the edge ends at
+            return match end_face(mesh, at, d, r.n) {
+                Some(m) => onto_plane(&sec, d, at, m),
+                None => sec,
+            };
+        }
+        // removed material reaches past an end, added material into a wall
+        let by = if wall == fill { ext } else { 0.0 };
         sec.iter().map(|p| *p + d * by).collect()
     };
     let start_at = (0..n).find(|&i| joint[i].is_none()).map_or(0, |i| (i + 1) % n);
@@ -946,10 +984,11 @@ fn blend_faces(chain: &[Run], closed: bool) -> Vec<u32> {
     face
 }
 
-/// Cut fillets / chamfers of `size` on the convex `edges` of `solid`.
-/// `size_end` makes a straight-edge fillet's radius vary linearly from `size`
-/// at the edge start to `size_end` at its end. Returns the solid and the number
-/// of cuts made, or why it could not be built.
+/// Put fillets / chamfers of `size` on the `edges` of `solid`: outward edges are
+/// cut, inside corners are filled. `size_end` makes the radius of a fillet on a
+/// straight outward edge vary linearly from `size` at the edge start to
+/// `size_end` at its end. Returns the solid and the number of cuts and fills, or
+/// why it could not be built.
 ///
 /// Edges that follow one another are cut by one tool swept along all of them.
 /// One tool per edge does not work on an outline: at an inside corner two
@@ -965,10 +1004,33 @@ pub fn blend(
 ) -> Result<(Solid, usize), String> {
     let mut tools: Vec<Solid> = Vec::new();
     let varying = size_end.filter(|s1| (s1 - size).abs() > 1e-12);
+    let tol = 1e-6 * scale_of(solid.mesh());
+    let two_sizes = mode == BlendMode::Chamfer && size2.is_some_and(|d| (d - size).abs() > 1e-12);
+
+    let inside: Vec<Edge> = edges.iter().filter(|e| e.concave()).cloned().collect();
+    if varying.is_some() && !inside.is_empty() {
+        return Err(VARYING_INSIDE.into());
+    }
+    if !inside.is_empty() {
+        let fills: Vec<Solid> = outlines(&inside, tol, two_sizes)
+            .iter()
+            .flat_map(|(chain, closed)| outline_tools(solid, chain, *closed, size, mode, size2, true))
+            .collect();
+        let filled = fill_in_passes(solid, &fills)
+            .ok_or("the body breaks into too many pieces: use fewer edges, or another size")?;
+        let outward: Vec<Edge> = edges.iter().filter(|e| e.convex()).cloned().collect();
+        if outward.is_empty() {
+            return Ok((filled, fills.len()));
+        }
+        let outward = edges_after_fill(solid, &filled, &outward, tol);
+        let (out, n) = blend(&filled, &outward, size, None, mode, size2)?;
+        return Ok((out, n + fills.len()));
+    }
+
     let mut plain: Vec<Edge> = Vec::new();
-    for e in edges {
+    for e in edges.iter().filter(|e| e.convex()) {
         match (e.kind, varying) {
-            (EdgeKind::Line, Some(s1)) if e.convex() => {
+            (EdgeKind::Line, Some(s1)) => {
                 let d = e.direction();
                 let ext = 1e-3 * size;
                 let a = e.a - d * ext;
@@ -986,10 +1048,8 @@ pub fn blend(
             _ => plain.push(e.clone()),
         }
     }
-    let tol = 1e-6 * scale_of(solid.mesh());
-    let two_sizes = mode == BlendMode::Chamfer && size2.is_some_and(|d| (d - size).abs() > 1e-12);
     for (chain, closed) in outlines(&plain, tol, two_sizes) {
-        tools.extend(outline_tools(solid, &chain, closed, size, mode, size2));
+        tools.extend(outline_tools(solid, &chain, closed, size, mode, size2, false));
     }
     if tools.is_empty() {
         return Ok((solid.clone(), 0));
@@ -1007,6 +1067,42 @@ pub fn blend(
         .or_else(|| cut_in_passes(solid, one_each(), MOST_TRIANGLES.max(GROWTH_ONE_EACH * given)))
         .ok_or("the body breaks into too many pieces: use fewer edges, or another size")?;
     Ok((out, count))
+}
+
+pub const VARYING_INSIDE: &str = "a radius that varies along the edge is not supported on an inside corner";
+
+/// The outward edges to blend once inside corners are filled: what is left of
+/// `wanted`, and the edges the fill made that carry on from them (an outline
+/// that ran through the corner now runs along the fill's end).
+fn edges_after_fill(before: &Solid, filled: &Solid, wanted: &[Edge], tol: f64) -> Vec<Edge> {
+    let near = 10.0 * tol;
+    let old = find_edges(before);
+    let on = |es: &[Edge], e: &Edge| es.iter().any(|o| o.holds(e.midpoint(), near));
+    let (mut keep, rest): (Vec<Edge>, Vec<Edge>) =
+        find_edges(filled).into_iter().filter(Edge::convex).partition(|e| on(wanted, e));
+    let mut made: Vec<Edge> = rest.into_iter().filter(|e| !on(&old, e)).collect();
+    loop {
+        let meets = |e: &Edge| {
+            keep.iter().any(|k| [e.a, e.b].iter().any(|p| (*p - k.a).norm() <= near || (*p - k.b).norm() <= near))
+        };
+        let (next, left): (Vec<Edge>, Vec<Edge>) = made.into_iter().partition(meets);
+        if next.is_empty() {
+            return keep;
+        }
+        keep.extend(next);
+        made = left;
+    }
+}
+
+/// Add the tools to the body, those that do not meet in one go. `None` when the
+/// result has too many triangles, as for cuts.
+fn fill_in_passes(solid: &Solid, tools: &[Solid]) -> Option<Solid> {
+    let given: usize = tools.iter().chain([solid]).map(|s| s.mesh().tris.len()).sum();
+    let most = MOST_TRIANGLES.max(GROWTH_ONE_EACH * given);
+    passes(tools).iter().try_fold(solid.clone(), |out, pass| {
+        let out = pass.iter().fold(out, |out, tool| fuse(&out, tool));
+        (out.mesh().tris.len() <= most).then_some(out)
+    })
 }
 
 /// How many times the triangles of the body and its tools a blend may reach
