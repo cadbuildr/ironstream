@@ -28,7 +28,7 @@ use crate::gp::Pnt;
 use crate::mesh::TriMesh;
 use crate::mesh_io::StepEmitter;
 use crate::topods::Solid;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// On-surface tolerance, relative to the surface radius. BSP splits introduce
 /// vertices on triangle *chords*, which sag below the true surface by
@@ -226,11 +226,14 @@ fn adopt_slivers(
     if slivers.is_empty() {
         return;
     }
-    let mut across: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut across: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (ti, &[a, b, c]) in tris.iter().enumerate() {
-        across.extend([((a, b), ti), ((b, c), ti), ((c, a), ti)]);
+        for e in [(a, b), (b, c), (c, a)] {
+            across.entry(e).or_default().push(ti);
+        }
     }
-    // A sliver between two slivers waits for one of them to get a face.
+    // A sliver between two slivers waits for one of them to get a face. Slivers
+    // that never do only touch each other: they enclose nothing.
     loop {
         let before = slivers.len();
         slivers.retain(|&ti| {
@@ -242,7 +245,9 @@ fn adopt_slivers(
             });
             let face = edges
                 .iter()
-                .find_map(|&(u, v)| across.get(&(v, u)).and_then(|&t| owner[t]));
+                .filter_map(|&(u, v)| across.get(&(v, u)))
+                .flatten()
+                .find_map(|&t| owner[t]);
             if let Some(gi) = face {
                 owner[ti] = Some(gi);
                 groups[gi].tris.push(ti);
@@ -255,42 +260,43 @@ fn adopt_slivers(
     }
 }
 
-/// Directed boundary edges of a triangle group -> closed vertex loops.
+/// The boundary of a triangle group as closed loops that visit no vertex twice.
+///
+/// More than two triangles may share an edge (folded slivers left by a cut, two
+/// bodies that touch), so uses are counted. What stays after opposite uses
+/// cancel has as many edges into each vertex as out of it: a walk along it can
+/// only end where it began, and no edge is left over.
 fn boundary_loops(tris: &[[usize; 3]], group: &[usize]) -> Vec<Vec<usize>> {
-    use std::collections::HashSet;
-    let mut dir: HashSet<(usize, usize)> = HashSet::new();
+    let mut net: BTreeMap<(usize, usize), i32> = BTreeMap::new();
     for &t in group {
         let [a, b, c] = tris[t];
         for (u, v) in [(a, b), (b, c), (c, a)] {
-            if !dir.remove(&(v, u)) {
-                dir.insert((u, v));
-            }
+            *net.entry((u.min(v), u.max(v))).or_default() += if u < v { 1 } else { -1 };
         }
     }
-    let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
-    for &(u, v) in &dir {
-        next.entry(u).or_default().push(v);
+    let mut next: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for ((u, v), n) in net {
+        let (from, to) = if n > 0 { (u, v) } else { (v, u) };
+        for _ in 0..n.abs() {
+            next.entry(from).or_default().push(to);
+        }
     }
     let mut loops = Vec::new();
-    let mut remaining: HashSet<(usize, usize)> = dir;
-    while let Some(&(start, first)) = remaining.iter().next() {
-        let mut lp = vec![start];
-        let mut cur = first;
-        remaining.remove(&(start, first));
-        while cur != start {
-            lp.push(cur);
-            let outs = match next.get(&cur) {
-                Some(o) => o,
-                None => break, // open chain: give up on this loop
-            };
-            let Some(&nxt) = outs.iter().find(|&&v| remaining.contains(&(cur, v))) else {
-                break;
-            };
-            remaining.remove(&(cur, nxt));
-            cur = nxt;
-        }
-        if lp.len() >= 3 && cur == start {
-            loops.push(lp);
+    let starts: Vec<usize> = next.keys().copied().collect();
+    for start in starts {
+        let mut path = vec![start];
+        let mut place: HashMap<usize, usize> = HashMap::from([(start, 0)]);
+        while let Some(to) = next.get_mut(&path[path.len() - 1]).and_then(Vec::pop) {
+            if let Some(&at) = place.get(&to) {
+                // back at a vertex of the path: that part is a loop of its own
+                let lp = path.split_off(at);
+                for v in &lp {
+                    place.remove(v);
+                }
+                loops.push(lp);
+            }
+            place.insert(to, path.len());
+            path.push(to);
         }
     }
     loops
@@ -716,6 +722,23 @@ fn detect_nodes(
 ) -> std::collections::HashSet<usize> {
     use std::collections::HashSet;
     let mut nodes = HashSet::new();
+    // Where a face meets itself at a vertex, or several faces run along one
+    // edge, the way on is not the same seen from each side: always split there.
+    let mut uses: HashMap<(usize, usize), u32> = HashMap::new();
+    for loops in group_loops {
+        let mut seen = HashSet::new();
+        for lp in loops {
+            for (i, &v) in lp.iter().enumerate() {
+                if !seen.insert(v) {
+                    nodes.insert(v);
+                }
+                *uses.entry((v, lp[(i + 1) % lp.len()])).or_default() += 1;
+            }
+        }
+    }
+    for (&(u, v), _) in uses.iter().filter(|(_, n)| **n > 1) {
+        nodes.extend([u, v]);
+    }
     for loops in group_loops {
         for lp in loops {
             let n = lp.len();
@@ -747,34 +770,26 @@ fn detect_nodes(
         }
     }
 
-    // Every loop needs >= 2 nodes. A fully-smooth loop (a circular rim) would
-    // otherwise become one closed EDGE_CURVE with a coincident start/end
-    // vertex, which crashes some STEP readers. Give it a canonical 2-point
-    // seam — lowest vertex id + the loop vertex farthest from it — so it
-    // exports as two arcs. The choice is geometry-deterministic, so the two
-    // faces sharing the rim pick the same seam and still share the edges.
-    for loops in group_loops {
-        for lp in loops {
-            if lp.iter().any(|v| nodes.contains(v)) {
-                continue;
-            }
-            let v0 = *lp.iter().min().unwrap();
-            let p0 = verts[v0];
-            // Farthest vertex, ties broken by id so the two faces sharing this
-            // rim pick the SAME seam regardless of loop enumeration order.
-            let v1 = *lp
-                .iter()
-                .max_by(|&&x, &&y| {
-                    verts[x]
-                        .distance(p0)
-                        .partial_cmp(&verts[y].distance(p0))
-                        .unwrap()
-                        .then(x.cmp(&y))
-                })
-                .unwrap();
-            nodes.insert(v0);
-            nodes.insert(v1);
+    // Every loop needs >= 2 nodes. With none (a circular rim) or one, it would
+    // become one closed EDGE_CURVE with a coincident start/end vertex, which
+    // crashes some STEP readers. Give it a 2-point seam — its node, else its
+    // lowest vertex id, and the loop vertex farthest from it — so that it
+    // exports as two arcs. Ties are broken by id, not by loop order, so the two
+    // faces sharing the rim pick the same seam.
+    for lp in group_loops.iter().flatten() {
+        let mut on = lp.iter().copied().filter(|v| nodes.contains(v));
+        let (first, second) = (on.next(), on.next());
+        if second.is_some() {
+            continue;
         }
+        let v0 = first.unwrap_or_else(|| *lp.iter().min().unwrap());
+        let far = |v: usize| verts[v].distance(verts[v0]);
+        let v1 = lp
+            .iter()
+            .copied()
+            .max_by(|&x, &y| far(x).total_cmp(&far(y)).then(x.cmp(&y)))
+            .unwrap();
+        nodes.extend([v0, v1]);
     }
     nodes
 }
@@ -827,12 +842,15 @@ fn fit_closed(lp: &[usize], verts: &[Pnt]) -> Vec<FittedEdge> {
         .collect()
 }
 
+/// The `EDGE_CURVE`s of each chain that wait for the face on the other side.
+type EdgeTable = HashMap<Vec<usize>, Vec<Vec<usize>>>;
+
 /// Oriented-edge references for one chain, creating the shared `EDGE_CURVE`s on
 /// first encounter and reusing them (reversed) on the second face.
 fn chain_oriented_edges(
     chain: &[usize],
     closed: bool,
-    edge_table: &mut HashMap<Vec<usize>, Vec<usize>>,
+    edge_table: &mut EdgeTable,
     emit: &mut Emit,
     verts: &[Pnt],
 ) -> Vec<String> {
@@ -840,7 +858,7 @@ fn chain_oriented_edges(
     // reverse order, flip sense. An edge belongs to two faces only, so a second
     // pair of faces that meets here (two bodies that touch) gets its own.
     let back: Vec<usize> = chain.iter().rev().copied().collect();
-    if let Some(ids) = edge_table.remove(&back) {
+    if let Some(ids) = edge_table.get_mut(&back).and_then(Vec::pop) {
         return ids
             .iter()
             .rev()
@@ -869,7 +887,7 @@ fn chain_oriented_edges(
         let oe = emit.e.add(&format!("ORIENTED_EDGE('',*,*,#{ec},.T.)"));
         refs.push(format!("#{oe}"));
     }
-    edge_table.insert(chain.to_vec(), ids);
+    edge_table.entry(chain.to_vec()).or_default().push(ids);
     refs
 }
 
@@ -877,7 +895,7 @@ fn chain_oriented_edges(
 fn loop_oriented_edges(
     lp: &[usize],
     nodes: &std::collections::HashSet<usize>,
-    edge_table: &mut HashMap<Vec<usize>, Vec<usize>>,
+    edge_table: &mut EdgeTable,
     emit: &mut Emit,
     verts: &[Pnt],
 ) -> Vec<String> {
@@ -1103,7 +1121,7 @@ fn emit_solid_brep(e: &mut StepEmitter, solid: &Solid, name: &str) -> usize {
         e: &mut *e,
         vertex_ids: HashMap::new(),
     };
-    let mut edge_table: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
+    let mut edge_table = EdgeTable::new();
     let mut face_ids = Vec::new();
 
     for (gi, g) in groups.iter().enumerate() {
@@ -1230,7 +1248,7 @@ fn emit_faceted_triangle(
     emit: &mut Emit,
     verts: &[Pnt],
     t: [usize; 3],
-    edge_table: &mut HashMap<Vec<usize>, Vec<usize>>,
+    edge_table: &mut EdgeTable,
 ) -> usize {
     let (a, b, c) = (verts[t[0]], verts[t[1]], verts[t[2]]);
     let n = (b - a).cross(c - a).normalized();
@@ -1393,6 +1411,23 @@ mod tests {
         let step = write_step_analytic(&Solid::from_mesh(m), "corner");
         assert_eq!(step_open_edges(&step), 0);
         assert_eq!(step.matches("ADVANCED_FACE").count(), 4);
+    }
+
+    /// Two boxes that touch along one edge: four faces meet there.
+    #[test]
+    fn boxes_that_touch_along_an_edge_stay_closed() {
+        let mut m = TriMesh::new();
+        for d in [0.0, 10.0] {
+            let b = make_box(10.0, 10.0, 10.0);
+            let c = b.mesh();
+            for t in &c.tris {
+                let [x, y, z] = t.map(|i| c.verts[i] + Pnt::new(d, d, 0.0));
+                m.push_triangle(x, y, z);
+            }
+        }
+        let step = write_step_analytic(&Solid::from_mesh(m), "touching");
+        assert_eq!(step_open_edges(&step), 0);
+        assert_eq!(step.matches("ADVANCED_FACE").count(), 12);
     }
 
     #[test]
