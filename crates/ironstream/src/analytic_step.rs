@@ -213,9 +213,9 @@ fn split_components(tris: &[[usize; 3]], groups: Vec<FaceGroup>) -> Vec<FaceGrou
     out
 }
 
-/// Give each triangle too thin to have a normal to the face across its longest
-/// edge. Left out, it would leave a slit: the faces on its two sides have
-/// different vertices there, so they could not share an edge.
+/// Give each triangle too small to have a normal to the face across its longest
+/// edge. Left out, it would leave a hole: the faces around it would have an edge
+/// that no other face shares.
 fn adopt_slivers(
     tris: &[[usize; 3]],
     verts: &[Pnt],
@@ -1236,7 +1236,13 @@ fn emit_faceted_triangle(
     let n = (b - a).cross(c - a).normalized();
     let mut oriented = Vec::new();
     for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-        oriented.extend(chain_oriented_edges(&[u, v], false, edge_table, emit, verts));
+        oriented.extend(chain_oriented_edges(
+            &[u, v],
+            false,
+            edge_table,
+            emit,
+            verts,
+        ));
     }
     let el = emit
         .e
@@ -1369,17 +1375,22 @@ mod tests {
         }
     }
 
-    /// Two walls with a triangle too thin for a normal between them.
+    /// A tetrahedron with one corner cut off by a triangle too small to have a
+    /// normal.
     #[test]
-    fn a_sliver_between_two_faces_leaves_no_slit() {
+    fn a_tiny_triangle_leaves_no_hole() {
         let p = |x: f64, y: f64, z: f64| Pnt::new(x, y, z);
+        let cut = 1e-4;
+        let (x, y, z) = (p(cut, 0.0, 0.0), p(0.0, cut, 0.0), p(0.0, 0.0, cut));
+        let (a, b, c) = (p(10.0, 0.0, 0.0), p(0.0, 10.0, 0.0), p(0.0, 0.0, 10.0));
         let mut m = TriMesh::new();
-        let (a, b, c, d) = (p(0., 0., 0.), p(10., 0., 0.), p(0., 10., 0.), p(0., 0., 10.));
-        let mid = p(5.0, 0.0, 1e-6); // just off the edge a-b
-        for t in [[a, c, b], [a, d, c], [b, c, d], [a, mid, d], [mid, b, d], [a, b, mid]] {
-            m.push_triangle(t[0], t[1], t[2]);
+        m.push_triangle(a, b, c);
+        m.push_triangle(x, z, y);
+        for (from, to, near, far) in [(x, y, a, b), (y, z, b, c), (z, x, c, a)] {
+            m.push_triangle(from, to, far);
+            m.push_triangle(from, far, near);
         }
-        let step = write_step_analytic(&Solid::from_mesh(m), "sliver");
+        let step = write_step_analytic(&Solid::from_mesh(m), "corner");
         assert_eq!(step_open_edges(&step), 0);
         assert_eq!(step.matches("ADVANCED_FACE").count(), 4);
     }
