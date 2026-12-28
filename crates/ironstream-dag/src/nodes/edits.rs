@@ -222,6 +222,9 @@ pub fn op_blend(state: &mut State, ty: &str, id: &str, node: &DagNode) {
             Some(Ok(law)) => {
                 try_emit(state, id, node, move |s| {
                     let edges = features::select_edges(&features::find_edges(s), &rule);
+                    if edges.iter().any(|e| e.concave()) {
+                        return Err(features::VARYING_INSIDE.into());
+                    }
                     left(s, super::solids_extra::blend_law(s, &edges, &law))
                 });
                 return;
