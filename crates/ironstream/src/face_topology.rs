@@ -37,6 +37,11 @@ use std::collections::{BTreeMap, HashMap};
 /// look for a better one. A facet of an arc in 24 leans by 7.5 degrees.
 const WELL_ALIGNED: f64 = 0.99;
 
+/// A facet leaning more than this from a surface (cosine, 23 degrees) is not on
+/// it, however near: at the rim of a round, a crumb of the flat side next to it
+/// is within the tolerance. A facet of a circle in 8 leans by up to 22.5.
+const LEAST_ALIGNED: f64 = 0.92;
+
 /// A speck is smaller than a square of this side, and narrower than this, both
 /// relative to the solid's diagonal.
 const SPECK_SIZE: f64 = 2e-3;
@@ -233,8 +238,8 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             {
                 continue;
             }
-            let fit = surf_normal(h, centroid).map_or(0.7, |an| gn.dot(an).abs());
-            if fit < 0.7 || (hint_of[t] >= 0 && fit < aligned[t] + 0.05) {
+            let fit = surf_normal(h, centroid).map_or(LEAST_ALIGNED, |an| gn.dot(an).abs());
+            if fit < LEAST_ALIGNED || (hint_of[t] >= 0 && fit < aligned[t] + 0.05) {
                 continue;
             }
             hint_of[t] = hi as i32;

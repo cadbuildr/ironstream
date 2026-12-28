@@ -7,8 +7,10 @@
 //! used once in each direction), `step_open` (the same for the edges of the
 //! STEP file), `sliver` (needle triangles), `faces`/`edges`
 //! as the viewer draws them, `creased` (length of sharp edge inside a face: two
-//! faces drawn as one, or stairs on a smooth one). `--tilt` turns and moves the root first: every
+//! faces drawn as one, or stairs on a smooth one), `scraps` (bits of a smooth
+//! face taken for faces of their own: stray lines across it). `--tilt` turns and moves the root first: every
 //! number but the centroid and the box must stay the same.
+use ironstream::face_topology::FaceTopology;
 use ironstream::prelude::*;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -67,7 +69,7 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
     }
     let step_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut all = TriMesh::new();
-    let (mut faces, mut edges, mut creased) = (0u32, 0usize, 0.0);
+    let (mut faces, mut edges, mut creased, mut scraps) = (0u32, 0usize, 0.0, 0);
     for p in &r.parts {
         let m = p.solid.mesh();
         for t in &m.tris {
@@ -77,6 +79,7 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
         faces += topo.face_count;
         edges += topo.edges.len();
         creased += sharp_inside(m, &topo.tri_face);
+        scraps += scraps_of(m, &topo);
     }
     if all.tris.is_empty() {
         return json!({ "ms": ms, "tris": 0, "errors": r.errors, "unsupported": r.unsupported });
@@ -128,7 +131,7 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
         "ms": ms, "tris": all.tris.len(), "vol": vol, "area": area, "c": [c.x, c.y, c.z],
         "bbox": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
         "torn": torn, "step_open": step_open, "step_ms": step_ms, "gap": gap / diag, "sliver": sliver, "nan": nan,
-        "faces": faces, "edges": edges, "creased": creased, "errors": r.errors, "unsupported": r.unsupported,
+        "faces": faces, "edges": edges, "creased": creased, "scraps": scraps, "errors": r.errors, "unsupported": r.unsupported,
     })
 }
 
@@ -168,6 +171,65 @@ fn sharp_inside(m: &TriMesh, face: &[u32]) -> f64 {
             && normals[s[0].0].dot(normals[s[1].0]) < 0.5f64.sqrt()
     };
     sides.values().filter(|s| sharp(s)).map(|s| s[0].1).sum()
+}
+
+/// Faces that are scraps of a curved one: flat, under a hundredth of its area,
+/// and meeting it at a shallow angle along two fifths of their rim or more.
+fn scraps_of(m: &TriMesh, topo: &FaceTopology) -> usize {
+    let b = m.bbox();
+    let diag = (0..3).map(|k| (b.max[k] - b.min[k]).powi(2)).sum::<f64>().sqrt();
+    let cell = (1e-6 * diag).max(1e-9);
+    let at = |v: Pnt| [v.x, v.y, v.z].map(|x| (x / cell).round() as i64);
+    let side = |a: Pnt, b: Pnt| {
+        let (a, b) = (at(a), at(b));
+        (a.min(b), a.max(b))
+    };
+    struct Of {
+        area: f64,
+        normal: Option<Pnt>,
+        flat: bool,
+        rim: f64,
+        along: HashMap<u32, f64>,
+    }
+    let new = || Of { area: 0.0, normal: None, flat: true, rim: 0.0, along: HashMap::new() };
+    let mut of: Vec<Of> = (0..topo.face_count).map(|_| new()).collect();
+    let mut normals: HashMap<(([i64; 3], [i64; 3]), u32), Pnt> = HashMap::new();
+    for (t, &f) in m.tris.iter().zip(&topo.tri_face) {
+        let v = t.map(|k| m.verts[k]);
+        let n = (v[1] - v[0]).cross(v[2] - v[0]);
+        let o = &mut of[f as usize];
+        o.area += n.norm() / 2.0;
+        if n.norm() <= 1e-9 * diag * diag {
+            continue; // too thin to say where it faces
+        }
+        let n = n.normalized();
+        o.flat &= o.normal.get_or_insert(n).dot(n).abs() >= 0.99999;
+        for k in 0..3 {
+            normals.insert((side(v[k], v[(k + 1) % 3]), f), n);
+        }
+    }
+    for e in &topo.edges {
+        for w in e.points.windows(2) {
+            let (len, s) = (w[0].distance(w[1]), side(w[0], w[1]));
+            for (f, g) in [(e.faces[0], e.faces[1]), (e.faces[1], e.faces[0])] {
+                let Some(o) = of.get_mut(f as usize) else { continue };
+                o.rim += len;
+                let shallow = |a: Pnt, b: &Pnt| a.dot(*b) > 0.94;
+                if let (Some(a), Some(b)) = (o.normal, normals.get(&(s, g))) {
+                    if shallow(a, b) {
+                        *o.along.entry(g).or_default() += len;
+                    }
+                }
+            }
+        }
+    }
+    let on = |o: &Of, g: u32, len: f64| {
+        let big = &of[g as usize];
+        !big.flat && len > 0.4 * o.rim && o.area < 0.01 * big.area
+    };
+    of.iter()
+        .filter(|o| o.flat && o.area > 0.0 && o.along.iter().any(|(g, l)| on(o, *g, *l)))
+        .count()
 }
 
 fn write_binary_stl_bytes(m: &TriMesh) -> Vec<u8> {

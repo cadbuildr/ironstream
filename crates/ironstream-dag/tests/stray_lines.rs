@@ -383,8 +383,9 @@ fn no_line_crosses_the_round_top_of_a_bar() {
             let mut d = Design::new();
             bar(&mut d, rim, size, 0.0, 50.0);
             for k in 0..3 {
-                let c = d.circle(0.35 * size[0]);
-                let at = [0.2 * size[0] * k as f64, -10.0 - 15.0 * k as f64, 0.0];
+                let c = d.circle(0.3 * size[0]);
+                // the hole meets the round top there, well inside its edges
+                let at = [0.1 * size[0] * k as f64, -10.0 - 15.0 * k as f64, size[1]];
                 let q = mul(turn(Z, 25.0 * k as f64), turn(X, 9.0 * k as f64));
                 d.extrude(c, -60.0, 60.0, true, at, q);
             }
