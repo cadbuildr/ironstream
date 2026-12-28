@@ -134,3 +134,54 @@ fn a_fill_too_large_for_the_foot_is_refused() {
     assert!(blend_misfit(&body, &inside, 25.0, None, BlendMode::Fillet, None).is_some());
     assert!(blend(&body, &inside, 3.0, Some(5.0), BlendMode::Fillet, None).is_err());
 }
+
+/// Plate 40 x 30 x 8 with a boss 20 x 16 x 12 on it, in its middle or at its
+/// front edge.
+fn boss_on_plate(at_edge: bool) -> Solid {
+    let y = if at_edge { -15.0 } else { -8.0 };
+    fuse(
+        &make_box(Pnt::new(-20.0, -15.0, 0.0), 40.0, 30.0, 8.0),
+        &make_box(Pnt::new(-10.0, y, 7.0), 20.0, 16.0, 13.0),
+    )
+}
+
+/// The fill runs round the rounded corner of the boss, as a ring does.
+#[test]
+fn a_fill_runs_round_a_rounded_corner() {
+    for tilted in TILT {
+        let body = placed(&boss_on_plate(false), tilted);
+        let edges = find_edges(&body);
+        let inside: Vec<Edge> = edges.iter().filter(|e| e.concave()).cloned().collect();
+        assert_eq!(inside.len(), 4);
+        let foot = |e: &Edge| inside.iter().any(|i| [i.a, i.b].iter().any(|p| (*p - e.a).norm().min((*p - e.b).norm()) < 1e-6));
+        let upright: Vec<Edge> = edges.iter().filter(|e| e.convex() && foot(e)).cloned().collect();
+        assert_eq!(upright.len(), 4);
+        for r in [1.0, 2.0, 4.0] {
+            let (cut_only, _) = blend(&body, &upright, r, None, BlendMode::Fillet, None).unwrap();
+            let all = [upright.clone(), inside.clone()].concat();
+            let (out, _) = blend(&body, &all, r, None, BlendMode::Fillet, None).unwrap();
+            assert_eq!(out.open_edges(), 0, "{r}");
+            let (a, m) = fillet(r);
+            let want = a * (72.0 - 8.0 * r) + 2.0 * PI * (a * r + m / 2.0);
+            close(volume(&out) - volume(&cut_only), want, 0.03, "ring of fill");
+        }
+    }
+}
+
+/// Every edge rounded at once: no splinters where three rounds and the fill
+/// meet. There were 343 faces.
+#[test]
+fn rounding_a_boss_on_a_plate_leaves_no_splinters() {
+    for tilted in TILT {
+        for at_edge in [false, true] {
+            let body = placed(&boss_on_plate(at_edge), tilted);
+            let edges = find_edges(&body);
+            for r in [1.0, 2.0, 3.0] {
+                let (out, _) = blend(&body, &edges, r, None, BlendMode::Fillet, None).unwrap();
+                assert_eq!(out.open_edges(), 0, "{at_edge} {r}");
+                let faces = ironstream::face_topology::face_topology(&out).face_count;
+                assert!(faces <= 70, "{at_edge} {r} {tilted}: {faces} faces");
+            }
+        }
+    }
+}
