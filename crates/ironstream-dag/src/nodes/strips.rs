@@ -5,6 +5,8 @@
 //! guess it from the angles between facets: a spline sampled where it bends
 //! has facets of very different widths, and the guess cut it into strips.
 
+use ironstream::geom::Surface;
+use ironstream::gp::Ax3;
 use ironstream::prelude::*;
 use ironstream::smooth_patch::SmoothPatch;
 
@@ -221,18 +223,18 @@ fn ruled_rows(sections: &[Vec<Pnt>]) -> Vec<u32> {
     out
 }
 
-/// Face of each edge of the revolved `profile`, `drawn` clipped at the axis.
-/// Edges that revolve to a cylinder, a plane or (arcs) a torus or sphere are
-/// left to the solid's analytic hints, which also join equal surfaces of
-/// other features.
+/// Face of each edge of the revolved `profile`, `drawn` clipped at the axis,
+/// and the torus or sphere an arc's face is on. Edges that revolve to a
+/// cylinder or a plane are left to the solid's analytic hints, which also join
+/// equal surfaces of other features.
 pub fn revolved(
     drawn: &[Pnt],
     profile: &[Pnt],
     curves: Option<Vec<LoopCurve>>,
     axis: &Ax1,
-) -> Vec<Option<u32>> {
+) -> (Vec<Option<u32>>, Vec<Option<Surface>>) {
     let Some(curves) = curves.filter(|c| c.len() == drawn.len()) else {
-        return Vec::new();
+        return Default::default();
     };
     let faces = curve_faces(drawn, &curves);
     let (n, dir) = (profile.len(), axis.direction.normalized());
@@ -241,7 +243,7 @@ pub fn revolved(
         .map(|p| (*p - profile[0]).norm())
         .fold(0.0, f64::max);
     let tol = 1e-7 * size;
-    (0..n)
+    let edge_face = (0..n)
         .map(|i| {
             let (a, b) = (profile[i], profile[(i + 1) % n]);
             let mid = (a + b) * 0.5;
@@ -251,14 +253,73 @@ pub fn revolved(
                 len > 0.0 && (mid - p).norm() + (q - mid).norm() - len <= tol
             })?;
             let along = (b - a).dot(dir).abs();
-            let analytic = match curves[from].kind {
-                CurveKind::Arc => true,
-                CurveKind::Line => along <= tol || (b - a).norm() - along <= tol * 1e-3,
-                CurveKind::Free => false,
-            };
+            let analytic = curves[from].kind == CurveKind::Line
+                && (along <= tol || (b - a).norm() - along <= tol * 1e-3);
             (!analytic).then_some(faces[from])
         })
-        .collect()
+        .collect();
+    let on = arcs(drawn, &curves, &faces)
+        .into_iter()
+        .map(|arc| super::revolved_arc(arc?, profile, axis))
+        .collect();
+    (edge_face, on)
+}
+
+/// First, middle and last point of each face that is an arc, by face id.
+fn arcs(loop_: &[Pnt], curves: &[LoopCurve], faces: &[u32]) -> Vec<Option<[Pnt; 3]>> {
+    let n = loop_.len();
+    let mut out = vec![None; faces.iter().max().map_or(0, |m| *m as usize + 1)];
+    for start in 0..n {
+        let f = faces[start];
+        let starts = faces[(start + n - 1) % n] != f || (start == 0 && faces.iter().all(|g| *g == f));
+        if curves[start].kind != CurveKind::Arc || !starts {
+            continue;
+        }
+        let len = (0..n).take_while(|k| faces[(start + k) % n] == f).count();
+        // a whole circle ends where it starts
+        let last = if len == n { n - n / 4 } else { len };
+        if len >= 2 {
+            out[f as usize] = Some([0, last / 2, last].map(|k| loop_[(start + k) % n]));
+        }
+    }
+    out
+}
+
+/// The walls of loops extruded by `vec` that are not flat: each arc or spline
+/// is one face. `None` if there is none.
+pub fn extruded(loops: &[Vec<Pnt>], curves: &[Option<Vec<LoopCurve>>], vec: Pnt) -> Option<SmoothPatch> {
+    let (mut tris, mut on) = (Vec::new(), Vec::new());
+    for (l, c) in loops.iter().zip(curves) {
+        let Some(c) = c.as_ref().filter(|c| c.len() == l.len()) else {
+            continue;
+        };
+        let faces = curve_faces(l, c);
+        let first = on.len() as u32;
+        for i in (0..l.len()).filter(|&i| c[i].kind != CurveKind::Line) {
+            let (a, b) = (l[i], l[(i + 1) % l.len()]);
+            let f = first + faces[i];
+            // the wall as make_prism splits it, or its other half: one plane
+            tris.push(([a, b, b + vec], f));
+            tris.push(([a, b + vec, a + vec], f));
+        }
+        on.extend(arcs(l, c, &faces).into_iter().map(|arc| {
+            let [a, b, c] = arc?;
+            let (u, w) = (b - a, c - a);
+            let n = u.cross(w);
+            let nn = n.dot(n);
+            if nn <= 1e-24 * u.dot(u) * w.dot(w) {
+                return None;
+            }
+            let to = (n.cross(u) * w.dot(w) + w.cross(n) * u.dot(u)) * (0.5 / nn);
+            let axis = vec.normalized();
+            // an arc extruded at a slant is no round cylinder
+            (axis.cross(n).norm() <= 1e-9 * nn.sqrt()).then(|| Surface::Cylinder {
+                placement: Ax3::from_origin_normal(a + to, axis, axis.any_perpendicular()),
+                radius: to.norm(),
+            })
+        }));
+    }
+    (!tris.is_empty()).then(|| SmoothPatch::new(tris).on_surfaces(on))
 }
 
 #[cfg(test)]
