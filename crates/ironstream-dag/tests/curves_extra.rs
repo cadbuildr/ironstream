@@ -49,8 +49,8 @@ fn bezier_closes_a_shape() {
 }
 
 #[test]
-fn bspline_starts_tangent_to_the_edge_before() {
-    check("curves_bspline", 5723.47, [0.0, 0.0, 0.0], [42.261, 35.109, 6.0]);
+fn bspline_does_not_follow_the_edge_before() {
+    check("curves_bspline", 5546.83, [0.0, 0.0, 0.0], [40.0, 35.089, 6.0]);
 }
 
 #[test]

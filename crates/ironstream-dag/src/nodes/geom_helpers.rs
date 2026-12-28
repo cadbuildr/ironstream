@@ -392,8 +392,9 @@ pub fn resolve_open_edges(state: &State, shape_id: &str, plane: &Trsf) -> Option
     })
 }
 
-/// Sample the C2 cubic through `pts` (chord-length spans, natural-like
-/// end tangents as replicad's interpolated spline), `per_span` steps a span.
+/// Sample Foundation's `Spline`: the C2 cubic through `pts`, parametrised by
+/// chord length, with zero curvature at both ends, whatever edge comes before
+/// or after it (the same curve in every kernel). `per_span` steps a span.
 pub fn interpolate_spline(pts: &[P2], per_span: usize) -> Vec<P2> {
     interpolate_spline_with(pts, |_| per_span).0
 }
@@ -482,8 +483,8 @@ pub fn bezier2(c0: P2, c1: P2, c2: P2, c3: P2, t: f64) -> P2 {
     }
 }
 
-/// The C2 cubic through `pts`, each span (as a cubic Bezier `[c0, c1, c2,
-/// c3]`) cut into `steps(span)` segments.
+/// The natural C2 cubic through `pts`, each span (as a cubic Bezier `[c0, c1,
+/// c2, c3]`) cut into `steps(span)` segments.
 fn interpolate_spline_with(
     pts: &[P2],
     steps: impl Fn([P2; 4]) -> usize,
@@ -520,28 +521,6 @@ fn interpolate_spline_with(
     }
     a[n] = 1.0;
     r[n] = (3.0 * d(n - 1).0, 3.0 * d(n - 1).1);
-    if n >= 3 {
-        // Not-a-knot ends (OCCT GeomAPI_Interpolate): the first two and the
-        // last two spans share one cubic.
-        let (h0, h1) = (h[0], h[1]);
-        let (e0, e1) = (d(0), d(1));
-        b[0] = h1;
-        c[0] = h0 + h1;
-        let k = (h0 + 2.0 * (h0 + h1)) * h1;
-        r[0] = (
-            (k * e0.0 + h0 * h0 * e1.0) / (h0 + h1),
-            (k * e0.1 + h0 * h0 * e1.1) / (h0 + h1),
-        );
-        let (g0, g1) = (h[n - 2], h[n - 1]);
-        let (f0, f1) = (d(n - 2), d(n - 1));
-        a[n] = g0 + g1;
-        b[n] = g0;
-        let k = (2.0 * (g0 + g1) + g1) * g0;
-        r[n] = (
-            (g1 * g1 * f0.0 + k * f1.0) / (g0 + g1),
-            (g1 * g1 * f0.1 + k * f1.1) / (g0 + g1),
-        );
-    }
     for i in 1..=n {
         let k = a[i] / b[i - 1];
         b[i] -= k * c[i - 1];
@@ -838,6 +817,21 @@ mod spline_sampling_tests {
                 (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
             })
             .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The middle of the long span of a natural, chord-length cubic: the
+    /// reference point the other kernels are tested against.
+    #[test]
+    fn spline_long_gap_matches_foundation() {
+        let pts = [(0.0, 0.0), (30.0, 20.0), (229.0, 20.0), (280.0, 0.0)].map(|(x, y)| P2 { x, y });
+        let (out, spans) = interpolate_spline_with(&pts, |_| 2);
+        assert_eq!(spans.len(), 3);
+        assert!((out[3].x - 127.02935581).abs() < 1e-6, "{}", out[3].x);
+        assert!((out[3].y - 40.1581309).abs() < 1e-6, "{}", out[3].y);
+        // zero curvature at both ends: the three end controls are evenly spaced
+        for [a, b, c] in [[0, 1, 2].map(|k| spans[0].ctrl[k]), [1, 2, 3].map(|k| spans[2].ctrl[k])] {
+            assert!((a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y) < 1e-9);
+        }
     }
 
     #[test]

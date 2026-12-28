@@ -207,9 +207,6 @@ pub struct State {
     pub sheet_grids: HashMap<String, Vec<Vec<Pnt>>>,
     /// shape id -> several sketch-local loops (Text glyphs, outers and holes)
     pub multi_loops: HashMap<String, Vec<Vec<P2>>>,
-    /// BSpline id -> its interpolation points (refitted per shape, see
-    /// `nodes::curves_extra::profile_curves`)
-    pub bspline_points: HashMap<String, Vec<P2>>,
     /// Part node id -> its sheet-metal flat pattern (a part whose body is
     /// one `SheetMetalToSolid` of an `Unfold`, as replicad's DXF export).
     pub flat_patterns: HashMap<String, FlatPatternRef>,
