@@ -1004,7 +1004,7 @@ pub fn blend(
     let given: usize = tools.iter().chain([solid]).map(|s| s.mesh().tris.len()).sum();
     let one_each = || tools.chunks(1).map(<[Solid]>::to_vec).collect();
     let out = cut_in_passes(solid, passes(&tools), GROWTH * given)
-        .or_else(|| cut_in_passes(solid, one_each(), GROWTH_ONE_EACH * given))
+        .or_else(|| cut_in_passes(solid, one_each(), MOST_TRIANGLES.max(GROWTH_ONE_EACH * given)))
         .ok_or("the body breaks into too many pieces: use fewer edges, or another size")?;
     Ok((out, count))
 }
@@ -1012,8 +1012,11 @@ pub fn blend(
 /// How many times the triangles of the body and its tools a blend may reach
 /// in shared passes. More, and one cut per tool may do better.
 const GROWTH: usize = 3;
-/// The same with one cut per tool. A blend that builds stays far below.
+/// The same with one cut per tool, where more is an error. A blend with few
+/// tools can pass 20 times and still build, so never below `MOST_TRIANGLES`:
+/// that many still fit in memory.
 const GROWTH_ONE_EACH: usize = 20;
+const MOST_TRIANGLES: usize = 1_000_000;
 
 /// Cut the tools pass by pass, or `None` once there are more than `most`
 /// triangles.
