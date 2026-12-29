@@ -417,22 +417,26 @@ fn an_arc_and_a_circle_on_one_cylinder_are_one_face() {
     assert_eq!(face_topology(&d.build("half round")).face_count, 5);
 }
 
-/// How much line is drawn twice between the same two faces: the outline of a
-/// piece of a face without any width.
-fn drawn_twice(s: &Solid) -> f64 {
-    let key = |p: &Pnt| [p.x, p.y, p.z].map(|v| (v * 1e4).round() as i64);
-    let mut seen = std::collections::HashSet::new();
-    let mut twice = 0.0;
+/// How much line lies inside the flat top and bottom of a plate `w` wide and 6
+/// thick, clear of its `n` x `n` holes and of its rim. There should be none.
+fn line_on_the_flat(s: &Solid, n: usize, w: f64, r: f64) -> f64 {
+    let clear = |p: Pnt| {
+        let flat = p.z.abs() < 1e-3 || (p.z - 6.0).abs() < 1e-3;
+        let rim = w / 2.0 - p.x.abs().max(p.y.abs());
+        // the nearest hole's middle
+        let last = 2.5 * (n as f64 - 1.0);
+        let to = |x: f64| x - (((x + last) / 5.0).round() * 5.0 - last).clamp(-last, last);
+        let hole = (to(p.x).powi(2) + to(p.y).powi(2)).sqrt() - 1.2;
+        flat && rim > r + 0.05 && hole > r + 0.05
+    };
+    let mut line = 0.0;
     for e in &face_topology(s).edges {
-        let faces = [e.faces[0].min(e.faces[1]), e.faces[0].max(e.faces[1])];
-        for w in e.points.windows(2) {
-            let (a, b) = (key(&w[0]), key(&w[1]));
-            if a != b && !seen.insert((a.min(b), a.max(b), faces)) {
-                twice += (w[1] - w[0]).norm();
-            }
+        for p in e.points.windows(2) {
+            let d = p[1] - p[0];
+            line += (0..50).filter(|&k| clear(p[0] + d * ((k as f64 + 0.5) / 50.0))).count() as f64 / 50.0 * d.norm();
         }
     }
-    twice
+    line
 }
 
 /// A plate 6 thick with `n` x `n` round holes 5 apart, every edge blended.
@@ -455,8 +459,8 @@ fn no_line_crosses_the_flat_of_a_plate_with_blended_holes() {
         for n in 1..=5 {
             for r in [0.2, 0.3, 0.5] {
                 let s = holed_plate(n, r, mode);
-                let line = drawn_twice(&s);
-                assert!(line < 0.05, "{n} x {n} holes, {mode:?} {r}: {line} mm drawn twice");
+                let line = line_on_the_flat(&s, n, 5.0 * n as f64 + 5.0, r);
+                assert!(line == 0.0, "{n} x {n} holes, {mode:?} {r}: {line} mm of line on the flat");
             }
         }
     }
