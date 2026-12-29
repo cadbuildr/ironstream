@@ -4,7 +4,8 @@
 
 use ironstream::face_topology::{face_topology, FaceTopology};
 use ironstream::gp::Pnt;
-use ironstream::prelude::{MeshParams, Solid};
+use ironstream::prelude::{cut_all, make_box, make_cylinder, MeshParams, Solid};
+use ironstream_dag::features::{blend, find_edges, BlendMode};
 use ironstream_dag::{dag::CompilerInputDag, Compiler};
 use serde_json::{json, Map, Value};
 
@@ -414,4 +415,48 @@ fn an_arc_and_a_circle_on_one_cylinder_are_one_face() {
     d.extrude(half, 5.0, 12.0, false, [0.0; 3], turn(X, 0.0));
     // round wall, bottom, step, half's flat side and top
     assert_eq!(face_topology(&d.build("half round")).face_count, 5);
+}
+
+/// How much line is drawn twice between the same two faces: the outline of a
+/// piece of a face without any width.
+fn drawn_twice(s: &Solid) -> f64 {
+    let key = |p: &Pnt| [p.x, p.y, p.z].map(|v| (v * 1e4).round() as i64);
+    let mut seen = std::collections::HashSet::new();
+    let mut twice = 0.0;
+    for e in &face_topology(s).edges {
+        let faces = [e.faces[0].min(e.faces[1]), e.faces[0].max(e.faces[1])];
+        for w in e.points.windows(2) {
+            let (a, b) = (key(&w[0]), key(&w[1]));
+            if a != b && !seen.insert((a.min(b), a.max(b), faces)) {
+                twice += (w[1] - w[0]).norm();
+            }
+        }
+    }
+    twice
+}
+
+/// A plate 6 thick with `n` x `n` round holes 5 apart, every edge blended.
+fn holed_plate(n: usize, r: f64, mode: BlendMode) -> Solid {
+    let w = 5.0 * n as f64 + 5.0;
+    let holes: Vec<Solid> = (0..n * n)
+        .map(|i| {
+            let at = |k: usize| 5.0 * k as f64 - 2.5 * (n as f64 - 1.0);
+            make_cylinder(Pnt::new(at(i % n), at(i / n), -1.0), 1.2, 8.0)
+        })
+        .collect();
+    let body = cut_all(&make_box(Pnt::new(-w / 2.0, -w / 2.0, 0.0), w, w, 6.0), &holes);
+    blend(&body, &find_edges(&body), r, None, mode, None).expect("a blend").0
+}
+
+#[test]
+fn no_line_crosses_the_flat_of_a_plate_with_blended_holes() {
+    for mode in [BlendMode::Fillet, BlendMode::Chamfer] {
+        for n in 1..=5 {
+            for r in [0.2, 0.3, 0.5] {
+                let s = holed_plate(n, r, mode);
+                let line = drawn_twice(&s);
+                assert!(line < 0.05, "{n} x {n} holes, {mode:?} {r}: {line} mm drawn twice");
+            }
+        }
+    }
 }

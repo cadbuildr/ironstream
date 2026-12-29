@@ -47,6 +47,12 @@ const LEAST_ALIGNED: f64 = 0.92;
 const SPECK_SIZE: f64 = 2e-3;
 const SPECK_WIDTH: f64 = 2e-4;
 
+/// A triangle at most this many weld distances wide has no visible width: it
+/// belongs to whichever face it borders most.
+const THREAD_WIDTH: f64 = 10.0;
+/// Enough for long chains of them; every pass makes the outline shorter.
+const MAX_THREAD_PASSES: usize = 64;
+
 /// Neighbours closer to parallel than this (degrees) are one flat patch.
 const COPLANAR_DEG: f64 = 0.25;
 /// Two flat patches are facets of one curved surface when the wider is at
@@ -530,6 +536,8 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         }
         break (tri_face, face_count);
     };
+    let (tri_face, face_count) =
+        settle_threads(m, tri_face, face_count, &normals, &segs, &groups, &cpos, weld);
 
     // -- edges: boundary segments between two faces, chained ------------------
     let mut by_pair: BTreeMap<(u32, u32), Vec<(u32, u32)>> = BTreeMap::new();
@@ -564,6 +572,132 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
         face_count,
         edges,
     }
+}
+
+/// Gives every triangle without a visible width to the face it shares the
+/// longest border with. In another face it is a thread of that face lying
+/// across this one, and its outline a line there and back.
+///
+/// Runs of such triangles move first, then single ones. Each move makes the
+/// lines between faces shorter, so it ends.
+#[allow(clippy::too_many_arguments)]
+fn settle_threads(
+    m: &crate::mesh::TriMesh,
+    mut face: Vec<u32>,
+    face_count: u32,
+    normals: &[Option<Pnt>],
+    segs: &[(u32, u32, u32)],
+    groups: &[(usize, usize)],
+    cpos: &[Pnt],
+    weld: f64,
+) -> (Vec<u32>, u32) {
+    let thin: Vec<bool> = (0..face.len())
+        .map(|t| {
+            let [a, b, c] = m.tris[t].map(|v| m.verts[v]);
+            let long = (b - a).norm().max((c - b).norm()).max((a - c).norm());
+            normals[t].is_none() || (b - a).cross(c - a).norm() <= THREAD_WIDTH * weld * long
+        })
+        .collect();
+    let near: Vec<(usize, usize, f64)> = groups
+        .iter()
+        .filter(|&&(i, j)| (i..j).any(|x| thin[segs[x].2 as usize]))
+        .map(|&(i, j)| (i, j, (cpos[segs[i].1 as usize] - cpos[segs[i].0 as usize]).norm()))
+        .collect();
+    let mut runs_done = false;
+    for _ in 0..MAX_THREAD_PASSES {
+        let mut run = Dsu((0..face.len() as u32).collect());
+        if !runs_done {
+            for &(i, j, _) in &near {
+                for x in i..j {
+                    for y in x + 1..j {
+                        let (s, t) = (segs[x].2, segs[y].2);
+                        let both = thin[s as usize] && thin[t as usize];
+                        if both && face[s as usize] == face[t as usize] {
+                            run.union(s, t);
+                        }
+                    }
+                }
+            }
+        }
+        // the border every run shares with each face around it
+        let mut border: BTreeMap<u32, BTreeMap<u32, f64>> = BTreeMap::new();
+        for &(i, j, len) in &near {
+            for x in i..j {
+                let s = segs[x].2;
+                if !thin[s as usize] {
+                    continue;
+                }
+                let r = run.find(s);
+                let mut seen: Vec<u32> = Vec::new();
+                for y in i..j {
+                    let t = segs[y].2;
+                    let f = face[t as usize];
+                    if t != s && run.find(t) != r && !seen.contains(&f) {
+                        seen.push(f);
+                        *border.entry(r).or_default().entry(f).or_default() += len;
+                    }
+                }
+            }
+        }
+        // Neighbours do not move in one pass: each would count on the other.
+        let mut to: BTreeMap<u32, u32> = BTreeMap::new();
+        for (&r, sides) in &border {
+            let own = face[r as usize];
+            let here = sides.get(&own).copied().unwrap_or(0.0);
+            let (mut best, mut most) = (own, here + weld);
+            for (&f, &len) in sides {
+                if len > most {
+                    (best, most) = (f, len);
+                }
+            }
+            if best != own {
+                to.insert(r, best);
+            }
+        }
+        let mut still: std::collections::BTreeSet<u32> = Default::default();
+        for &(i, j, _) in &near {
+            let mut first = None;
+            for x in i..j {
+                let r = run.find(segs[x].2);
+                if to.contains_key(&r) && !still.contains(&r) {
+                    match first {
+                        None => first = Some(r),
+                        Some(f) if f != r => {
+                            still.insert(r);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        to.retain(|r, _| !still.contains(r));
+        if to.is_empty() {
+            if runs_done {
+                break;
+            }
+            runs_done = true;
+            continue;
+        }
+        for t in 0..face.len() as u32 {
+            if thin[t as usize] {
+                if let Some(&f) = to.get(&run.find(t)) {
+                    face[t as usize] = f;
+                }
+            }
+        }
+    }
+    // a face of nothing but threads can be gone
+    let mut number = vec![NO_FACE; face_count as usize];
+    let mut count = 0;
+    for f in face.iter_mut() {
+        let n = &mut number[*f as usize];
+        if *n == NO_FACE {
+            *n = count;
+            count += 1;
+        }
+        *f = *n;
+    }
+    (face, count)
 }
 
 /// The triangles of faces too small to be any: crumbs a boolean leaves where
