@@ -7,6 +7,7 @@
 //! booleans (a fragment lies on the triangle it was cut from), and is advisory
 //! only. [`crate::face_topology`] reads it.
 
+use crate::geom::{transform_hints, Surface};
 use crate::gp::{Pnt, Trsf};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -17,6 +18,9 @@ pub struct SmoothPatch {
     tris: Arc<Vec<([Pnt; 3], u32)>>,
     /// Where the triangles are now (they are stored as first built).
     at: Trsf,
+    /// The analytic surface a face is part of, where it has one (by face id):
+    /// two features on one surface make one face.
+    on: Vec<Option<Surface>>,
 }
 
 impl SmoothPatch {
@@ -26,13 +30,30 @@ impl SmoothPatch {
         SmoothPatch {
             tris: Arc::new(tris),
             at: Trsf::identity(),
+            on: Vec::new(),
         }
+    }
+
+    /// Name the surface each face is part of.
+    pub fn on_surfaces(mut self, on: Vec<Option<Surface>>) -> Self {
+        self.on = on;
+        self
+    }
+
+    /// The surface `face` is part of, if its builder named one.
+    pub(crate) fn surface(&self, face: u32) -> Option<&Surface> {
+        self.on.get(face as usize)?.as_ref()
     }
 
     pub fn transformed(&self, t: &Trsf) -> Self {
         SmoothPatch {
             tris: self.tris.clone(),
             at: self.at.then(t),
+            on: self
+                .on
+                .iter()
+                .map(|s| transform_hints(std::slice::from_ref(s.as_ref()?), t).pop())
+                .collect(),
         }
     }
 

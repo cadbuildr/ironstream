@@ -24,7 +24,7 @@
 //! faces in the same file.
 
 use crate::geom::Surface;
-use crate::gp::Pnt;
+use crate::gp::{Ax3, Pnt};
 use crate::mesh::TriMesh;
 use crate::mesh_io::StepEmitter;
 use crate::topods::Solid;
@@ -122,6 +122,37 @@ pub(crate) fn surf_scale(s: &Surface) -> f64 {
         // so a near-apex cone still gets a usable tolerance.
         Surface::Cone { radius, .. } => radius.max(1.0),
         _ => 1.0,
+    }
+}
+
+/// Whether two surfaces are one, to within `tol`.
+pub(crate) fn same_surface(a: &Surface, b: &Surface, tol: f64) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= tol;
+    let parallel = |p: &Ax3, q: &Ax3| p.z_dir.cross(q.z_dir).norm() <= 1e-6;
+    match (a, b) {
+        (
+            Surface::Cylinder { placement: p, radius: r },
+            Surface::Cylinder { placement: q, radius: s },
+        ) => {
+            let d = q.location - p.location;
+            near(*r, *s)
+                && parallel(p, q)
+                && (d - p.z_dir * d.dot(p.z_dir)).norm() <= tol
+        }
+        (
+            Surface::Sphere { placement: p, radius: r },
+            Surface::Sphere { placement: q, radius: s },
+        ) => near(*r, *s) && p.location.distance(q.location) <= tol,
+        (
+            Surface::Torus { placement: p, major: m, minor: r },
+            Surface::Torus { placement: q, major: n, minor: s },
+        ) => {
+            near(*m, *n)
+                && near(*r, *s)
+                && parallel(p, q)
+                && p.location.distance(q.location) <= tol
+        }
+        _ => false,
     }
 }
 

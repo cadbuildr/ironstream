@@ -27,7 +27,7 @@
 //! so they line up with `solid.mesh().tris`.
 
 use crate::analytic_step::{
-    is_classifiable, surf_distance, surf_normal, surf_scale, ABS_TOL, REL_ON_SURF,
+    is_classifiable, same_surface, surf_distance, surf_normal, surf_scale, ABS_TOL, REL_ON_SURF,
 };
 use crate::gp::Pnt;
 use crate::topods::Solid;
@@ -36,6 +36,11 @@ use std::collections::{BTreeMap, HashMap};
 /// A facet this parallel (cosine) to a surface's normal is on it: no need to
 /// look for a better one. A facet of an arc in 24 leans by 7.5 degrees.
 const WELL_ALIGNED: f64 = 0.99;
+
+/// A facet leaning more than this from a surface (cosine, 23 degrees) is not on
+/// it, however near: at the rim of a round, a crumb of the flat side next to it
+/// is within the tolerance. A facet of a circle in 8 leans by up to 22.5.
+const LEAST_ALIGNED: f64 = 0.92;
 
 /// A speck is smaller than a square of this side, and narrower than this, both
 /// relative to the solid's diagonal.
@@ -170,8 +175,12 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
     let mut hint_of: Vec<i32> = vec![-1; nt];
     let first_patch = solid.hints().len() as i32;
     let mut next = first_patch;
+    // A face on an analytic surface goes by the first number that surface has,
+    // so that two features on one cylinder still make one face.
+    let mut named: Vec<(&crate::geom::Surface, i32)> = (0..).zip(solid.hints()).map(|(i, h)| (h, i)).collect();
     for patch in solid.patches() {
         let index = patch.index();
+        let mut number: HashMap<u32, i32> = HashMap::new();
         for t in 0..nt {
             if hint_of[t] >= 0 {
                 continue;
@@ -180,7 +189,17 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             let [a, b, c] = m.tris[t];
             let centroid = (m.verts[a] + m.verts[b] + m.verts[c]) * (1.0 / 3.0);
             if let Some(f) = index.face_at(centroid, n, diag * 1e-6) {
-                hint_of[t] = next + f as i32;
+                hint_of[t] = *number.entry(f).or_insert_with(|| {
+                    let own = next + f as i32;
+                    let Some(s) = patch.surface(f) else {
+                        return own;
+                    };
+                    let known = named.iter().find(|(h, _)| same_surface(h, s, diag * 1e-6));
+                    known.map(|k| k.1).unwrap_or_else(|| {
+                        named.push((s, own));
+                        own
+                    })
+                });
             }
         }
         next += patch.face_count() as i32;
@@ -219,8 +238,8 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
             {
                 continue;
             }
-            let fit = surf_normal(h, centroid).map_or(0.7, |an| gn.dot(an).abs());
-            if fit < 0.7 || (hint_of[t] >= 0 && fit < aligned[t] + 0.05) {
+            let fit = surf_normal(h, centroid).map_or(LEAST_ALIGNED, |an| gn.dot(an).abs());
+            if fit < LEAST_ALIGNED || (hint_of[t] >= 0 && fit < aligned[t] + 0.05) {
                 continue;
             }
             hint_of[t] = hi as i32;

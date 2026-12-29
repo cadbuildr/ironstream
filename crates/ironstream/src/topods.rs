@@ -175,6 +175,13 @@ impl Solid {
         &self.patches
     }
 
+    /// Name the surfaces the faces of the patch added last are part of.
+    pub fn name_patch_surfaces(&mut self, on: Vec<Option<crate::geom::Surface>>) {
+        if let Some(p) = self.patches.pop() {
+            self.patches.push(p.on_surfaces(on));
+        }
+    }
+
     pub fn add_patch(&mut self, patch: SmoothPatch) {
         if !self.patches.iter().any(|p| p.same(&patch)) {
             self.patches.push(patch);

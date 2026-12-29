@@ -360,13 +360,18 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         .unwrap_or(0.0);
     if cond.starts_with("THROUGH_ALL") || thin > 0.0 {
         let mut loops: Vec<Vec<Pnt>> = Vec::new();
+        let mut curves = Vec::new();
         for sid in &shape_ids {
             if let Some(ml) = multi_loops_world(state, sid, &plane) {
+                curves.extend(ml.iter().map(|_| None));
                 loops.extend(ml);
                 continue;
             }
             match resolve_shape_loop(state, sid, &plane) {
-                Some(l) if l.len() >= 3 => loops.push(l),
+                Some(l) if l.len() >= 3 => {
+                    loops.push(l);
+                    curves.push(shape_loop_curves(state, sid));
+                }
                 _ => state.error(format!("Extrusion#{id}: shape {sid} unresolved")),
             }
         }
@@ -384,7 +389,12 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
                 .iter()
                 .map(|l| l.iter().map(|p| *p + off).collect())
                 .collect();
-            prism_regions(&lp, normal, normal * (b - a))
+            let vec = normal * (b - a);
+            let mut solid = prism_regions(&lp, normal, vec);
+            if let Some(p) = strips::extruded(&lp, &curves, vec) {
+                solid.add_patch(p);
+            }
+            solid
         };
         // thin feature: only a band `thin` wide inside the outline
         let inset: Vec<Vec<Pnt>> = if thin > 0.0 {
@@ -470,8 +480,10 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     let vec = normal * (end - start);
     // shape[0] is the outer loop, the rest are holes (foundation / OCCT).
     let mut loops: Vec<Vec<Pnt>> = Vec::new();
+    let mut curves = Vec::new();
     for sid in &shape_ids {
         if let Some(ml) = multi_loops_world(state, sid, &plane) {
+            curves.extend(ml.iter().map(|_| None));
             loops.extend(
                 ml.into_iter()
                     .map(|l| l.iter().map(|p| *p + offset).collect()),
@@ -481,6 +493,7 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
         match resolve_shape_loop(state, sid, &plane) {
             Some(loop_pts) if loop_pts.len() >= 3 => {
                 loops.push(loop_pts.iter().map(|p| *p + offset).collect());
+                curves.push(shape_loop_curves(state, sid));
             }
             _ => state.error(format!("Extrusion#{id}: shape {sid} unresolved")),
         }
@@ -501,6 +514,9 @@ fn op_extrusion(state: &mut State, id: &str, node: &DagNode) {
     };
     let mut solid = solid;
     if taper == 0.0 {
+        if let Some(p) = strips::extruded(&loops, &curves, vec) {
+            solid.add_patch(p);
+        }
         for sid in &shape_ids {
             if let Some((c, r)) = state.circles.get(sid) {
                 let radius = r
@@ -667,13 +683,16 @@ fn op_lathe(state: &mut State, id: &str, node: &DagNode) {
     // that produces a valid solid when revolved.
     let profile_pts = clip_profile_to_axis(&loop_pts, &axis);
     let wire = make_polygon(&profile_pts);
-    let edge_face = strips::revolved(&loop_pts, &profile_pts, shape_loop_curves(state, &shape_id), &axis);
+    let (edge_face, on) = strips::revolved(&loop_pts, &profile_pts, shape_loop_curves(state, &shape_id), &axis);
     let angle = state
         .resolve_num(&dep_id(&node.deps, "angle"))
         .filter(|a| a.abs() > 1e-9 && a.abs() < 360.0 - 1e-9)
         .map(f64::to_radians);
     let angle_or_full = angle.unwrap_or(2.0 * PI);
     let mut solid = make_revol_faces(&wire, axis, angle_or_full, state.mesh_params, &edge_face);
+    if edge_face.iter().any(Option::is_some) {
+        solid.name_patch_surfaces(on);
+    }
     add_revolve_hints(&mut solid, &profile_pts, &axis);
     let shape = match angle {
         None => OpShape::Revolve {
@@ -774,6 +793,27 @@ fn add_revolve_hints(solid: &mut Solid, profile: &[Pnt], axis: &Ax1) {
         }
         i = j;
     }
+}
+
+/// The torus or sphere an arc through three points revolves to.
+fn revolved_arc(arc: [Pnt; 3], profile: &[Pnt], axis: &Ax1) -> Option<Surface> {
+    let u = axis.direction.normalized();
+    let o = axis.location;
+    let radial = |p: Pnt| (p - o) - u * (p - o).dot(u);
+    // the half-plane the profile is in: a drawn arc may cross the axis
+    let out = profile
+        .iter()
+        .map(|p| radial(*p))
+        .max_by(|a, b| a.norm().total_cmp(&b.norm()))?
+        .normalized();
+    let [a, b, c] = arc.map(|p| (radial(p).dot(out), (p - o).dot(u)));
+    let (cr, cz, r) = circle3(a, b, c)?;
+    let placement = Ax3::from_origin_normal(o + u * cz, u, u.any_perpendicular());
+    Some(if cr.abs() <= 1e-6 * r {
+        Surface::Sphere { placement, radius: r }
+    } else {
+        Surface::Torus { placement, major: cr, minor: r }
+    })
 }
 
 /// Circle through three points of the (r, z) half-plane: (centre r, centre z, radius).
@@ -2598,6 +2638,10 @@ fn fold_coaxial_bores(ops: &mut Vec<OpResult>, mp: MeshParams) {
         return;
     }
     let mut solid = make_revol(&make_polygon(&prof), axis, 2.0 * PI, mp);
+    // what is left of the body's faces is where it was
+    for p in ops[0].solid.patches() {
+        solid.add_patch(p.clone());
+    }
     add_revolve_hints(&mut solid, &prof, &axis);
     ops[0] = OpResult {
         solid,

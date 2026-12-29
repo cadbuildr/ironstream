@@ -1012,19 +1012,43 @@ pub fn blend(
         return Err(VARYING_INSIDE.into());
     }
     if !inside.is_empty() {
+        // An outward edge that stands on a corner of an inside outline (a boss on
+        // a plate) is rounded first, and the fill then runs around the round. Two
+        // fills that meet in a sharp seam there cannot be rounded afterwards: the
+        // seam runs out to nothing, and what is cut along it are splinters.
+        let (corners, outward): (Vec<Edge>, Vec<Edge>) = edges
+            .iter()
+            .filter(|e| e.convex())
+            .cloned()
+            .partition(|e| mode == BlendMode::Fillet && stands_on_corner(e, &inside, 10.0 * tol));
+        let (body, inside, cuts) = if corners.is_empty() {
+            (solid.clone(), inside, 0)
+        } else {
+            let (body, n) = blend(solid, &corners, size, None, mode, size2)?;
+            let inside = edges_after(solid, &body, &inside, Edge::concave, tol);
+            (body, inside, n)
+        };
         let fills: Vec<Solid> = outlines(&inside, tol, two_sizes)
             .iter()
-            .flat_map(|(chain, closed)| outline_tools(solid, chain, *closed, size, mode, size2, true))
+            .flat_map(|(chain, closed)| outline_tools(&body, chain, *closed, size, mode, size2, true))
             .collect();
-        let filled = fill_in_passes(solid, &fills)
+        let filled = fill_in_passes(&body, &fills)
             .ok_or("the body breaks into too many pieces: use fewer edges, or another size")?;
-        let outward: Vec<Edge> = edges.iter().filter(|e| e.convex()).cloned().collect();
         if outward.is_empty() {
-            return Ok((filled, fills.len()));
+            return Ok((filled, cuts + fills.len()));
         }
-        let outward = edges_after_fill(solid, &filled, &outward, tol);
-        let (out, n) = blend(&filled, &outward, size, None, mode, size2)?;
-        return Ok((out, n + fills.len()));
+        let mut now = edges_after(&body, &filled, &outward, Edge::convex, tol);
+        if !corners.is_empty() {
+            // away from the fill the edges are cut as drawn, not as the rounds
+            // above left them: the rounds of one corner meet in a ball
+            let near = 10.0 * tol;
+            let apart = |e: &&Edge| !inside.iter().any(|i| [i.a, i.b].iter().any(|p| e.holds(*p, near)));
+            let drawn: Vec<Edge> = outward.iter().filter(apart).cloned().collect();
+            now.retain(|e| !drawn.iter().any(|d| d.holds(e.midpoint(), near)));
+            now.extend(drawn);
+        }
+        let (out, n) = blend(&filled, &now, size, None, mode, size2)?;
+        return Ok((out, n + cuts + fills.len()));
     }
 
     let mut plain: Vec<Edge> = Vec::new();
@@ -1071,15 +1095,25 @@ pub fn blend(
 
 pub const VARYING_INSIDE: &str = "a radius that varies along the edge is not supported on an inside corner";
 
-/// The outward edges to blend once inside corners are filled: what is left of
-/// `wanted`, and the edges the fill made that carry on from them (an outline
-/// that ran through the corner now runs along the fill's end).
-fn edges_after_fill(before: &Solid, filled: &Solid, wanted: &[Edge], tol: f64) -> Vec<Edge> {
+/// Whether an end of `e` is where two of the `inside` edges meet.
+fn stands_on_corner(e: &Edge, inside: &[Edge], near: f64) -> bool {
+    e.kind == EdgeKind::Line
+        && [e.a, e.b].iter().any(|p| {
+            let ends = inside.iter().filter(|i| [i.a, i.b].iter().any(|q| (*q - *p).norm() <= near));
+            ends.count() >= 2
+        })
+}
+
+/// The edges to blend once other blends are made: what is left of `wanted`, and
+/// the edges those blends made that carry on from them (an outline that ran
+/// through an inside corner now runs along the end of its fill). `side`: outward
+/// or inside edges.
+fn edges_after(before: &Solid, after: &Solid, wanted: &[Edge], side: fn(&Edge) -> bool, tol: f64) -> Vec<Edge> {
     let near = 10.0 * tol;
     let old = find_edges(before);
     let on = |es: &[Edge], e: &Edge| es.iter().any(|o| o.holds(e.midpoint(), near));
     let (mut keep, rest): (Vec<Edge>, Vec<Edge>) =
-        find_edges(filled).into_iter().filter(Edge::convex).partition(|e| on(wanted, e));
+        find_edges(after).into_iter().filter(side).partition(|e| on(wanted, e));
     let mut made: Vec<Edge> = rest.into_iter().filter(|e| !on(&old, e)).collect();
     loop {
         let meets = |e: &Edge| {
