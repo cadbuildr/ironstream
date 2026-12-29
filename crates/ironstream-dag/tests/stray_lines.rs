@@ -3,7 +3,7 @@
 //! as a jagged outline on it. Rings with a rounded rim got dozens.
 
 use ironstream::face_topology::{face_topology, FaceTopology};
-use ironstream::gp::Pnt;
+use ironstream::gp::{Pnt, Trsf};
 use ironstream::prelude::{cut_all, make_box, make_cylinder, MeshParams, Solid};
 use ironstream_dag::features::{blend, find_edges, BlendMode};
 use ironstream_dag::{dag::CompilerInputDag, Compiler};
@@ -441,7 +441,8 @@ fn holed_plate(n: usize, r: f64, mode: BlendMode) -> Solid {
     let holes: Vec<Solid> = (0..n * n)
         .map(|i| {
             let at = |k: usize| 5.0 * k as f64 - 2.5 * (n as f64 - 1.0);
-            make_cylinder(Pnt::new(at(i % n), at(i / n), -1.0), 1.2, 8.0)
+            make_cylinder(1.2, 8.0, MeshParams::default())
+                .transformed(&Trsf::translation(Pnt::new(at(i % n), at(i / n), -1.0)))
         })
         .collect();
     let body = cut_all(&make_box(Pnt::new(-w / 2.0, -w / 2.0, 0.0), w, w, 6.0), &holes);
