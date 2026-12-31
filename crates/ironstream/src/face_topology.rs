@@ -578,8 +578,10 @@ pub fn face_topology_with(solid: &Solid, params: &TopoParams) -> FaceTopology {
 /// longest border with. In another face it is a thread of that face lying
 /// across this one, and its outline a line there and back.
 ///
-/// Runs of such triangles move first, then single ones. Each move makes the
-/// lines between faces shorter, so it ends.
+/// Runs of such triangles move first. A run can be a thread end to end with thin
+/// facets that are where they belong, so then the strips move: triangles that
+/// lie side by side. Then single ones. Each move makes the lines between faces
+/// shorter, so it ends.
 #[allow(clippy::too_many_arguments)]
 fn settle_threads(
     m: &crate::mesh::TriMesh,
@@ -591,11 +593,14 @@ fn settle_threads(
     cpos: &[Pnt],
     weld: f64,
 ) -> (Vec<u32>, u32) {
+    let long = |t: usize| {
+        let [a, b, c] = m.tris[t].map(|v| m.verts[v]);
+        (b - a).norm().max((c - b).norm()).max((a - c).norm())
+    };
     let thin: Vec<bool> = (0..face.len())
         .map(|t| {
             let [a, b, c] = m.tris[t].map(|v| m.verts[v]);
-            let long = (b - a).norm().max((c - b).norm()).max((a - c).norm());
-            normals[t].is_none() || (b - a).cross(c - a).norm() <= THREAD_WIDTH * weld * long
+            normals[t].is_none() || (b - a).cross(c - a).norm() <= THREAD_WIDTH * weld * long(t)
         })
         .collect();
     let near: Vec<(usize, usize, f64)> = groups
@@ -603,20 +608,27 @@ fn settle_threads(
         .filter(|&&(i, j)| (i..j).any(|x| thin[segs[x].2 as usize]))
         .map(|&(i, j)| (i, j, (cpos[segs[i].1 as usize] - cpos[segs[i].0 as usize]).norm()))
         .collect();
-    let mut runs_done = false;
+    // how much border two such triangles share
+    let mut touching: BTreeMap<(u32, u32), f64> = BTreeMap::new();
+    for &(i, j, len) in &near {
+        for x in i..j {
+            for y in x + 1..j {
+                let (s, t) = (segs[x].2.min(segs[y].2), segs[x].2.max(segs[y].2));
+                if s != t && thin[s as usize] && thin[t as usize] {
+                    *touching.entry((s, t)).or_default() += len;
+                }
+            }
+        }
+    }
+    // the share of the shorter one's long side that puts two in one group
+    let mut stages = [0.0, 0.5, f64::INFINITY].into_iter();
+    let mut share = stages.next().unwrap_or(f64::INFINITY);
     for _ in 0..MAX_THREAD_PASSES {
         let mut run = Dsu((0..face.len() as u32).collect());
-        if !runs_done {
-            for &(i, j, _) in &near {
-                for x in i..j {
-                    for y in x + 1..j {
-                        let (s, t) = (segs[x].2, segs[y].2);
-                        let both = thin[s as usize] && thin[t as usize];
-                        if both && face[s as usize] == face[t as usize] {
-                            run.union(s, t);
-                        }
-                    }
-                }
+        for (&(s, t), &len) in &touching {
+            let same = face[s as usize] == face[t as usize];
+            if same && len >= share * long(s as usize).min(long(t as usize)) {
+                run.union(s, t);
             }
         }
         // the border every run shares with each face around it
@@ -672,10 +684,10 @@ fn settle_threads(
         }
         to.retain(|r, _| !still.contains(r));
         if to.is_empty() {
-            if runs_done {
-                break;
+            match stages.next() {
+                Some(next) => share = next,
+                None => break,
             }
-            runs_done = true;
             continue;
         }
         for t in 0..face.len() as u32 {
