@@ -8,8 +8,10 @@
 //! STEP file), `sliver` (needle triangles), `faces`/`edges`
 //! as the viewer draws them, `creased` (length of sharp edge inside a face: two
 //! faces drawn as one, or stairs on a smooth one), `scraps` (bits of a smooth
-//! face taken for faces of their own, and lines drawn there and back: stray lines across it). `--tilt` turns and moves the root first: every
-//! number but the centroid and the box must stay the same.
+//! face taken for faces of their own: stray lines across it), `doubled` (length
+//! of the lines drawn there and back between the same two faces). `--tilt` turns
+//! and moves the root first: every number but the centroid and the box must stay
+//! the same.
 use ironstream::face_topology::FaceTopology;
 use ironstream::prelude::*;
 use serde_json::{json, Value};
@@ -69,7 +71,7 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
     }
     let step_ms = t.elapsed().as_secs_f64() * 1e3;
     let mut all = TriMesh::new();
-    let (mut faces, mut edges, mut creased, mut scraps) = (0u32, 0usize, 0.0, 0);
+    let (mut faces, mut edges, mut creased, mut scraps, mut doubled) = (0u32, 0usize, 0.0, 0, 0.0);
     for p in &r.parts {
         let m = p.solid.mesh();
         for t in &m.tris {
@@ -79,7 +81,8 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
         faces += topo.face_count;
         edges += topo.edges.len();
         creased += sharp_inside(m, &topo.tri_face);
-        scraps += scraps_of(m, &topo) + drawn_twice(m, &topo);
+        scraps += scraps_of(m, &topo);
+        doubled += drawn_twice(m, &topo);
     }
     if all.tris.is_empty() {
         return json!({ "ms": ms, "tris": 0, "errors": r.errors, "unsupported": r.unsupported });
@@ -131,27 +134,25 @@ fn measure(text: &str, stl: Option<String>, step: Option<String>) -> Value {
         "ms": ms, "tris": all.tris.len(), "vol": vol, "area": area, "c": [c.x, c.y, c.z],
         "bbox": [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]],
         "torn": torn, "step_open": step_open, "step_ms": step_ms, "gap": gap / diag, "sliver": sliver, "nan": nan,
-        "faces": faces, "edges": edges, "creased": creased, "scraps": scraps, "errors": r.errors, "unsupported": r.unsupported,
+        "faces": faces, "edges": edges, "creased": creased, "scraps": scraps, "doubled": doubled, "errors": r.errors, "unsupported": r.unsupported,
     })
 }
 
-/// Lines drawn twice between the same two faces, longer than a hundredth of the
-/// part: the outline of a triangle without a width, in another face than the one
-/// it lies on.
-fn drawn_twice(m: &TriMesh, topo: &FaceTopology) -> usize {
+/// Length of the lines drawn twice between the same two faces: the outline of a
+/// triangle without a width, in another face than the one it lies on.
+fn drawn_twice(m: &TriMesh, topo: &FaceTopology) -> f64 {
     let b = m.bbox();
     let diag = (0..3).map(|k| (b.max[k] - b.min[k]).powi(2)).sum::<f64>().sqrt();
     let cell = (1e-6 * diag).max(1e-9);
     let key = |p: &Pnt| [p.x, p.y, p.z].map(|x| (x / cell).round() as i64);
     let mut seen = std::collections::HashSet::new();
-    let mut twice = 0;
+    let mut twice = 0.0;
     for e in &topo.edges {
         let faces = (e.faces[0].min(e.faces[1]), e.faces[0].max(e.faces[1]));
         for w in e.points.windows(2) {
             let (a, b) = (key(&w[0]), key(&w[1]));
-            let new = seen.insert((a.min(b), a.max(b), faces));
-            if !new && (w[1] - w[0]).norm() > 0.01 * diag {
-                twice += 1;
+            if !seen.insert((a.min(b), a.max(b), faces)) {
+                twice += (w[1] - w[0]).norm();
             }
         }
     }
